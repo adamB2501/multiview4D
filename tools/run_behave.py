@@ -41,6 +41,7 @@ PROMPTS = {"backpack": "backpack", "basketball": "basketball", "boxlarge": "box"
            "stool": "stool", "suitcase": "suitcase", "tablesmall": "table", "tablesquare": "table",
            "toolbox": "toolbox", "trashbin": "trash bin", "yogaball": "yoga ball", "yogamat": "yoga mat"}
 BENDS = {"person", "backpack", "yoga mat"}                  # these get the "ai" template, the rest "rigid"
+DEFORMS = {"person", "yoga mat"}                            # tracked with deformation; the rest move rigidly
 
 
 class Tee:
@@ -163,6 +164,11 @@ def run(cap_root: Path, seq: str | None, prompts: list[str], hooks: dict | None 
                     else:
                         P.stage_tracks2d(cap)
                 elif step == "track":
+                    objs = cap.objects()
+                    for o in objs:
+                        o.setdefault("motion", "graph" if o.get("prompt") in DEFORMS else "rigid")
+                    extra = {k: v for k, v in json.loads(cap.objects_path.read_text()).items() if k != "objects"}
+                    cap.save_objects(objs, **extra)
                     for k, r in P.stage_track(cap, **hooks.get("track_cfg", {})).items():
                         print(f"object {k}: mean IoU {r['mean_iou']:.3f}, min {r['min_iou']:.3f}")
                 elif step == "appearance":

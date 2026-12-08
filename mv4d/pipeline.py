@@ -149,7 +149,8 @@ def stage_track(cap: Capture, only: list[int] | None = None, **cfg_kw) -> dict:
     from .track.tracker import TrackConfig, Tracker, save_result
     rep = {}
     for o in _objects(cap, only):
-        res = Tracker(cap, Template.load(cap, o["id"]), TrackConfig(**cfg_kw)).run()
+        # objects.json "motion": "rigid" moves a generated (ai/hull) template without deforming it
+        res = Tracker(cap, Template.load(cap, o["id"]), TrackConfig(**cfg_kw), motion=o.get("motion")).run()
         save_result(cap, res)
         rep[o["id"]] = res["report"]
     return rep

@@ -15,8 +15,18 @@ For each frame, starting from the rest frame and going forwards (then backwards)
    IoU in every camera, ignoring pixels covered by other objects. If one camera
    is below `iou_fail`, re-initialise the frame with a rigid ICP onto the
    object's visual hull for that frame and optimise again.
-5. After all frames: "global" sweeps that re-optimise each frame with its
-   neighbours on both sides, which removes remaining jitter.
+5. Guard: a frame is rejected when the mesh stretches or crumples (edge lengths
+   far from the template's), leaves the capture area, or its IoU collapses
+   compared with the previous frame. It is then re-fitted rigidly from the
+   previous frame, or the previous pose is kept ("hold"): one bad frame can no
+   longer send the mesh off to hundreds of metres.
+6. After all frames: "global" sweeps that re-optimise each frame with its
+   neighbours on both sides, which removes remaining jitter (same guard).
+
+Shape safety: every frame is first fitted RIGIDLY (global rotation + translation
+only); the deformation is optimised only after that, never at the rest frame
+(the template's shape is kept as it is), and never when most of the object is
+hidden (too little evidence: the object then moves rigidly).
 
 Output (track/obj_kk/): verts.npy (T, V, 3), faces.npy, params.npz, report.json
 """
@@ -50,6 +60,10 @@ class TrackConfig:
     global_sweeps: int = 1
     global_iters: int = 25
     use_points: bool = True               # use the object's fused depth points (E_pts)
+    max_stretch: float = 0.15             # reject a frame whose edges change length by more than 15 % on average
+    iou_drop: float = 0.6                 # reject a frame whose mean IoU falls below 60 % of the previous frame's
+    min_visible: float = 0.35             # below this fraction of its rest-frame pixels, an object moves rigidly
+    area_margin: float = 0.5              # metres around the capture area the object's centre may go
     weights: Weights = field(default_factory=Weights)
     lr: dict = field(default_factory=lambda: {"rot": 0.01, "trans": 0.004, "rot6d": 0.01,
                                               "g_rot": 0.01, "g_trans": 0.004})
@@ -59,7 +73,7 @@ class TrackConfig:
 
 class Tracker:
     def __init__(self, capture: Capture, template: Template, cfg: TrackConfig | None = None,
-                 cam_subset: list[int] | None = None):
+                 cam_subset: list[int] | None = None, motion: str | None = None):
         self.cap, self.tpl = capture, template
         self.obj = template.obj
         self.cfg = cfg or TrackConfig()
@@ -68,10 +82,22 @@ class Tracker:
         self.cam_idx = cam_subset if cam_subset is not None else list(range(len(cams)))
         self.cams = [cams[i] for i in self.cam_idx]
         self.T = capture.num_frames()
-        kw = {"n_nodes": self.cfg.n_nodes} if template.motion == "graph" else {}
-        if template.motion == "smplx":
+        self.motion_kind = motion or template.motion      # objects.json "motion" can force "rigid"
+        kw = {"n_nodes": self.cfg.n_nodes} if self.motion_kind == "graph" else {}
+        if self.motion_kind == "smplx":
             kw = {"template": template}
-        self.motion = make_motion(template.motion, template.verts, dev, **kw)
+        self.motion = make_motion(self.motion_kind, template.verts, dev, **kw)
+        self.global_keys = ["rot", "trans"] if self.motion.kind == "rigid" else ["g_rot", "g_trans"]
+        e = np.unique(np.sort(np.concatenate([template.faces[:, [0, 1]], template.faces[:, [1, 2]],
+                                              template.faces[:, [2, 0]]]), 1), axis=0)
+        self.edges = e
+        self.rest_len = np.maximum(np.linalg.norm(template.verts[e[:, 0]] - template.verts[e[:, 1]], axis=1), 1e-9)
+        try:
+            from ..area import CaptureArea
+            lo, hi = CaptureArea.of(capture).box()
+            self.bounds = (lo - self.cfg.area_margin, hi + self.cfg.area_margin)
+        except Exception:                                          # noqa: BLE001 (no cameras file in some tests)
+            self.bounds = None
         self.faces_np = template.faces
         self.faces = torch.tensor(template.faces, dtype=torch.long, device=dev)
         v, f = template.verts, template.faces
@@ -86,6 +112,7 @@ class Tracker:
         self.has_depth_points = self.cfg.use_points and any(self.measure_dir.glob("points_*.ply"))
         self.tracks = self._load_tracks()
         self._targets: dict = {}
+        self.rest_pixels = max(self.pixels(template.rest_frame), 1)
         if self.cfg.weights.photo > 0:
             self._init_reference_colours()
 
@@ -100,6 +127,13 @@ class Tracker:
     # ------------------------------------------------------------- data
     def labels(self, t: int) -> list[np.ndarray]:
         return [self.cap.read_labels(c.name, t) for c in self.cams]
+
+    def pixels(self, t: int) -> int:
+        """How many pixels show this object in frame t, summed over the cameras."""
+        return int(sum((lab == self.obj).sum() for lab in self.labels(t)))
+
+    def visible_fraction(self, t: int) -> float:
+        return self.pixels(t) / self.rest_pixels
 
     def targets(self, t: int, s: float) -> FrameTargets:
         key = (t, s)
@@ -180,9 +214,11 @@ class Tracker:
         E = E + w.reg * self.motion.regulariser(p) + w.temp * 1e3 * e_temp(p, prev1, prev2, nxt)
         return E
 
-    def optimise(self, p0: dict, t: int, prev1=None, prev2=None, nxt=None, levels=None, iters=None) -> dict:
-        p = {k: v.detach().clone().requires_grad_(True) for k, v in p0.items()}
-        groups = [{"params": [v], "lr": self.cfg.lr.get(k, 0.005)} for k, v in p.items()]
+    def optimise(self, p0: dict, t: int, prev1=None, prev2=None, nxt=None, levels=None, iters=None,
+                 only: list[str] | None = None) -> dict:
+        """only: optimise these parameters and keep the others fixed (e.g. the global rigid motion)."""
+        p = {k: v.detach().clone().requires_grad_(only is None or k in only) for k, v in p0.items()}
+        groups = [{"params": [v], "lr": self.cfg.lr.get(k, 0.005)} for k, v in p.items() if v.requires_grad]
         opt = torch.optim.Adam(groups)
         levels = levels or self.cfg.levels
         iters = iters or self.cfg.iters
@@ -225,6 +261,34 @@ class Tracker:
             out.append(float((r & mm).sum() / u) if u else 1.0)
         return out
 
+    def stretch(self, verts: np.ndarray) -> float:
+        """Mean relative change of edge length vs the template (0 = shape kept; crumpling or
+        stretching makes it grow)."""
+        e = self.edges
+        return float(np.abs(np.linalg.norm(verts[e[:, 0]] - verts[e[:, 1]], axis=1) / self.rest_len - 1).mean())
+
+    def problems(self, verts: np.ndarray, ious: list[float], ref_iou: float | None, visible: float) -> list[str]:
+        out = []
+        if not np.isfinite(verts).all():
+            return ["not finite"]
+        st = self.stretch(verts)
+        if self.motion.kind != "rigid" and st > self.cfg.max_stretch:
+            out.append(f"stretch {st:.2f}")
+        if self.bounds is not None:
+            c = verts.mean(0)
+            if (c < self.bounds[0]).any() or (c > self.bounds[1]).any():
+                out.append("left the capture area")
+        if ref_iou is not None and visible >= self.cfg.min_visible and np.mean(ious) < self.cfg.iou_drop * ref_iou:
+            out.append(f"IoU dropped {ref_iou:.2f} -> {np.mean(ious):.2f}")
+        return out
+
+    def fit(self, init: dict, t: int, prev1=None, prev2=None, deform: bool = True) -> dict:
+        """Rigid first (global rotation + translation), then the deformation if allowed."""
+        p = self.optimise(init, t, prev1, prev2, only=self.global_keys)
+        if deform and self.motion.kind != "rigid":
+            p = self.optimise(p, t, prev1, prev2)
+        return p
+
     def reinit(self, p: dict, t: int) -> dict:
         """Rigidly snap the current mesh onto this frame's visual hull (ICP), as a new start."""
         hull = self.measure_dir / f"hull_{t:05d}.ply"
@@ -253,28 +317,54 @@ class Tracker:
         params: dict[int, dict] = {}
         report = {"frames": {}, "reinit": []}
         order = [list(range(r, self.T)), list(range(r - 1, -1, -1))]
+        report["rejected"] = []
         for seq in order:
             for n, t in enumerate(seq):
+                visible = self.visible_fraction(t)
+                deform = t != r and visible >= self.cfg.min_visible
                 if t == r:
                     prev1 = prev2 = None
                     init = self.motion.init_params()
+                    ref_iou = None
                 else:
                     step = 1 if seq[0] >= r else -1
                     prev1 = params[t - step]
                     prev2 = params.get(t - 2 * step)
-                    init = ({k: 2 * prev1[k] - prev2[k] for k in prev1} if prev2 is not None else prev1)
-                p = self.optimise(init, t, prev1, prev2)
+                    ref_iou = float(np.mean(report["frames"][t - step]["iou"]))
+                    # constant-velocity guess for the global motion only (extrapolating hundreds of
+                    # node parameters amplifies their noise)
+                    init = {k: (2 * prev1[k] - prev2[k] if prev2 is not None and k in self.global_keys else prev1[k])
+                            for k in prev1}
+                p = self.fit(init, t, prev1, prev2, deform)
                 ious = self.iou(self.verts_np(p), t)
                 if min(ious) < self.cfg.iou_fail and t != r:
-                    p2 = self.optimise(self.reinit(p, t), t, prev1, None)
+                    p2 = self.fit(self.reinit(p, t), t, prev1, None, deform)
                     ious2 = self.iou(self.verts_np(p2), t)
                     report["reinit"].append({"frame": t, "iou_before": min(ious), "iou_after": min(ious2)})
                     if min(ious2) > min(ious):
                         p, ious = p2, ious2
+                why = self.problems(self.verts_np(p), ious, ref_iou, visible) if t != r else []
+                action = None
+                if why:
+                    # fall back: refit rigidly from the previous pose (snapped onto the hull), else hold it
+                    cands = []
+                    for name, start in (("rigid refit", prev1), ("rigid refit from hull", self.reinit(prev1, t))):
+                        q = self.fit(start, t, prev1, None, deform=False)
+                        qi = self.iou(self.verts_np(q), t)
+                        if not self.problems(self.verts_np(q), qi, ref_iou, visible):
+                            cands.append((float(np.mean(qi)), name, q, qi))
+                    if cands:
+                        _, action, p, ious = max(cands, key=lambda c: c[0])
+                    else:
+                        action, p = "hold", {k: v.clone() for k, v in prev1.items()}
+                        ious = self.iou(self.verts_np(p), t)
+                    report["rejected"].append({"frame": t, "why": why, "action": action})
                 params[t] = p
-                report["frames"][t] = {"iou": ious}
+                report["frames"][t] = {"iou": ious, "visible": round(visible, 3),
+                                       "stretch": round(self.stretch(self.verts_np(p)), 4)}
                 if self.cfg.verbose:
-                    print(f"frame {t:4d}  IoU per camera {np.round(ious, 3)}", flush=True)
+                    print(f"frame {t:4d}  IoU per camera {np.round(ious, 3)}"
+                          + (f"  rejected ({', '.join(why)}): {action}" if why else ""), flush=True)
 
         for sweep in range(self.cfg.global_sweeps):
             for t in range(self.T):
@@ -282,15 +372,22 @@ class Tracker:
                 prev2 = params.get(t - 2)
                 if t == r:
                     continue
-                params[t] = self.optimise(params[t], t, prev1, prev2 if prev1 is not None else None, nxt,
-                                          levels=self.cfg.levels[-1:], iters=(self.cfg.global_iters,))
+                q = self.optimise(params[t], t, prev1, prev2 if prev1 is not None else None, nxt,
+                                  levels=self.cfg.levels[-1:], iters=(self.cfg.global_iters,),
+                                  only=None if report["frames"][t]["visible"] >= self.cfg.min_visible
+                                  else self.global_keys)
+                vq = self.verts_np(q)
+                qi = self.iou(vq, t)
+                if not self.problems(vq, qi, float(np.mean(report["frames"][t]["iou"])), 1.0):
+                    params[t] = q
             for t in range(self.T):
                 report["frames"][t]["iou_final"] = self.iou(self.verts_np(params[t]), t)
 
         verts = np.stack([self.verts_np(params[t]) for t in range(self.T)]).astype(np.float32)
         all_iou = np.array([report["frames"][t].get("iou_final", report["frames"][t]["iou"]) for t in range(self.T)])
         report.update(mean_iou=float(all_iou.mean()), min_iou=float(all_iou.min()),
-                      seconds=time.time() - t0, motion=self.tpl.motion, adapter=self.tpl.adapter, obj=self.obj,
+                      mean_stretch=float(np.mean([self.stretch(v) for v in verts])),
+                      seconds=time.time() - t0, motion=self.motion.kind, adapter=self.tpl.adapter, obj=self.obj,
                       cameras=[c.name for c in self.cams])
         self.params = params
         return {"verts": verts, "faces": self.faces_np, "params": params, "report": report}
