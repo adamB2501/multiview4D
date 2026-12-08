@@ -1,0 +1,9 @@
+{
+  "adapter": "ai_template",
+  "motion": "graph",
+  "rest_frame": 0,
+  "vertices": 5000,
+  "faces": 10000,
+  "alignment_iou": 0.6845159285369201,
+  "source": "/home/youss/multiview4D/captures/Date01_Sub01_backpack_back/template/obj_02/generated.glb"
+}

@@ -1,0 +1,134 @@
+{
+  "prompts": [
+    "person",
+    "backpack"
+  ],
+  "matching_frames": [
+    0,
+    5,
+    10,
+    15,
+    20,
+    25,
+    30,
+    35,
+    40,
+    45,
+    50,
+    55,
+    60,
+    65,
+    70,
+    75,
+    80,
+    85,
+    90,
+    95,
+    100,
+    105,
+    110,
+    115,
+    120,
+    125,
+    130,
+    135,
+    140,
+    145,
+    150
+  ],
+  "reference_camera": "cam_01",
+  "matching_warnings": [
+    "cam_00: instance 1001 overlaps two objects (possible id swap by SAM)",
+    "cam_02: instance 1001 overlaps two objects (possible id swap by SAM)",
+    "cam_03: instance 1001 overlaps two objects (possible id swap by SAM)"
+  ],
+  "n_objects": 2,
+  "mapping": {
+    "cam_01": {
+      "1": 1,
+      "1001": 2
+    },
+    "cam_00": {
+      "1": 1,
+      "1001": 2
+    },
+    "cam_02": {
+      "1": 1,
+      "1001": 2
+    },
+    "cam_03": {
+      "1": 1,
+      "1001": 2
+    }
+  },
+  "objects": {
+    "cam_00": {
+      "obj_01": {
+        "area_min": 10799.0,
+        "area_max": 34825.0,
+        "flicker": 0.03621020505375403,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 0.0,
+        "area_max": 13331.0,
+        "flicker": 1.0954626879819458,
+        "absent_frames": 1
+      }
+    },
+    "cam_01": {
+      "obj_01": {
+        "area_min": 11064.0,
+        "area_max": 40710.0,
+        "flicker": 0.0325849142096944,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 0.0,
+        "area_max": 13450.0,
+        "flicker": 9.246143333586387,
+        "absent_frames": 3
+      }
+    },
+    "cam_02": {
+      "obj_01": {
+        "area_min": 11318.0,
+        "area_max": 40946.0,
+        "flicker": 0.03524217413570889,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 0.0,
+        "area_max": 10590.0,
+        "flicker": 1.0887045127617996,
+        "absent_frames": 2
+      }
+    },
+    "cam_03": {
+      "obj_01": {
+        "area_min": 11647.0,
+        "area_max": 40919.0,
+        "flicker": 0.03729641030082284,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 7.0,
+        "area_max": 14767.0,
+        "flicker": 0.6175625701841092,
+        "absent_frames": 0
+      }
+    }
+  },
+  "objects_json": [
+    {
+      "id": 1,
+      "prompt": "person",
+      "template": "person"
+    },
+    {
+      "id": 2,
+      "prompt": "backpack",
+      "template": "ai"
+    }
+  ]
+}
