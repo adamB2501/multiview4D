@@ -19,7 +19,7 @@
    and has `g_rot` / `g_trans` (a rigid transform about the centre), which the tracker's
    rigid-first fit and hull snap need. Its start reproduces the template exactly (0.000 mm).
 
-## Not fixed (design): the clothing offsets break the stretch guard
+## Clothing offsets broke the stretch guard (now off: offset_iters=0)
 Rest frame IoU per camera 0.72-0.82 (best of all runs), but every later frame is rejected for
 stretch (0.25-0.97 > 0.15), so the person only moves rigidly. Cause, measured with EasyMocap's
 own poses (known-good bodies):
@@ -35,3 +35,25 @@ with the limbs; 5,570 of 31,378 edges are under 1 mm, which makes the relative m
 Options: rotate the offsets with each vertex's skinning transform (LBS), or measure the stretch
 on the bare body for `smplx` motion. The run was stopped at frame 11; log in
 `captures/.../run3_smplx_stopped.log`.
+
+Decision (run 4 on): no offsets, bare body. EasyMocap's bare body, untracked, matches the masks at
+IoU 0.77 on average (0.74 worst frame, every 5th frame checked); with offsets frame 0 was 0.88.
+
+## Depth points pull the bare body apart (energy weight changed for the person only)
+**This changes an energy weight, which RERUN_TRACKING.md asked not to do. Agreed with the user.**
+
+Run 4 (bare body, default weights): no rejected frames, but the tracker made the person worse each
+frame: frame 0 went from EasyMocap's 0.79 to 0.69, frame 10 to 0.57. Frame 0 fitted alone, starting
+from EasyMocap's pose (IoU 0.788), switching off one term at a time:
+
+| tracker energy | IoU after the fit | largest joint change |
+|---|---|---|
+| default | 0.587 | 43 deg |
+| no pose regulariser (reg=0) | 0.577 | 31 deg |
+| no 2D tracks (trk=0) | 0.591 | 44 deg |
+| no photo term (photo=0) | 0.589 | 41 deg |
+| **no depth points (pts=0)** | **0.838** | 29 deg |
+
+The depth points are measured on the clothed surface; the bare body is 2-3 cm inside it, and the
+tracker twists the limbs to reach them. Run 5: person tracked with `Weights(pts=0.0)`, backpack
+with the default weights (`tools/easymocap/8_track_to_eval.sh`).
