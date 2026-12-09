@@ -102,7 +102,10 @@ class SMPLXMotion:
 class SMPLXPersonAdapter(TemplateAdapter):
     name = "smplx_person"
 
-    def __init__(self, easymocap_dir: str, model_dir: str = "models", offset_iters: int = 200):
+    # offset_iters=0: no clothing offsets. They are added in world space after posing, so they do not
+    # turn with the limbs and every bent pose fails the tracker's stretch guard (EASYMOCAP_NOTES.md).
+    # The bare body still matches the masks at IoU ~0.77 on every frame.
+    def __init__(self, easymocap_dir: str, model_dir: str = "models", offset_iters: int = 0):
         self.easymocap_dir, self.model_dir, self.offset_iters = Path(easymocap_dir), model_dir, offset_iters
 
     def build(self, capture: Capture, obj: int, rest_frame: int) -> Template:
