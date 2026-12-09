@@ -1,0 +1,51 @@
+%YAML:1.0
+---
+names:
+   - cam_00
+   - cam_01
+   - cam_02
+   - cam_03
+K_cam_00: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 457.59942054748535, 0., 476.90219116210938, 0.,
+       457.52191543579102, 368.78728103637695, 0., 0., 1. ]
+dist_cam_00: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0., 0., 0., 0., 0. ]
+K_cam_01: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 459.27394866943359, 0., 477.3682804107666, 0.,
+       459.30001258850098, 365.1187629699707, 0., 0., 1. ]
+dist_cam_01: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0., 0., 0., 0., 0. ]
+K_cam_02: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 456.98410034179688, 0., 477.27215003967285, 0.,
+       456.72045707702637, 368.25444412231445, 0., 0., 1. ]
+dist_cam_02: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0., 0., 0., 0., 0. ]
+K_cam_03: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 456.0344123840332, 0., 478.82339668273926, 0.,
+       455.99544525146484, 360.8578987121582, 0., 0., 1. ]
+dist_cam_03: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0., 0., 0., 0., 0. ]

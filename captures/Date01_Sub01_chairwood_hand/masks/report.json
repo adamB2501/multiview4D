@@ -1,0 +1,130 @@
+{
+  "prompts": [
+    "person",
+    "chair"
+  ],
+  "matching_frames": [
+    0,
+    5,
+    10,
+    15,
+    20,
+    25,
+    30,
+    35,
+    40,
+    45,
+    50,
+    55,
+    60,
+    65,
+    70,
+    75,
+    80,
+    85,
+    90,
+    95,
+    100,
+    105,
+    110,
+    115,
+    120,
+    125,
+    130,
+    135,
+    140,
+    145,
+    150
+  ],
+  "reference_camera": "cam_00",
+  "matching_warnings": [],
+  "n_objects": 2,
+  "mapping": {
+    "cam_00": {
+      "1": 1,
+      "1001": 2
+    },
+    "cam_01": {
+      "1": 1,
+      "1001": 2
+    },
+    "cam_02": {
+      "1": 1,
+      "1001": 2
+    },
+    "cam_03": {
+      "1": 1,
+      "1001": 2
+    }
+  },
+  "objects": {
+    "cam_00": {
+      "obj_01": {
+        "area_min": 9532.0,
+        "area_max": 26901.0,
+        "flicker": 0.025876017097926945,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 3047.0,
+        "area_max": 19921.0,
+        "flicker": 0.02015960485401709,
+        "absent_frames": 0
+      }
+    },
+    "cam_01": {
+      "obj_01": {
+        "area_min": 11324.0,
+        "area_max": 43098.0,
+        "flicker": 0.021791454572365147,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 1137.0,
+        "area_max": 17790.0,
+        "flicker": 0.036323764827388395,
+        "absent_frames": 0
+      }
+    },
+    "cam_02": {
+      "obj_01": {
+        "area_min": 18191.0,
+        "area_max": 40866.0,
+        "flicker": 0.021141982785267934,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 680.0,
+        "area_max": 12818.0,
+        "flicker": 0.051250229861194936,
+        "absent_frames": 0
+      }
+    },
+    "cam_03": {
+      "obj_01": {
+        "area_min": 9423.0,
+        "area_max": 32712.0,
+        "flicker": 0.02567039756415131,
+        "absent_frames": 0
+      },
+      "obj_02": {
+        "area_min": 3187.0,
+        "area_max": 18655.0,
+        "flicker": 0.026225975162608453,
+        "absent_frames": 0
+      }
+    }
+  },
+  "objects_json": [
+    {
+      "id": 1,
+      "prompt": "person",
+      "template": "person"
+    },
+    {
+      "id": 2,
+      "prompt": "chair",
+      "template": "ai"
+    }
+  ]
+}

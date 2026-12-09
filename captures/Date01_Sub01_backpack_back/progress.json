@@ -1,0 +1,20 @@
+{
+  "sequence": "Date01_Sub01_backpack_back",
+  "prompts": [
+    "person",
+    "backpack"
+  ],
+  "done": [
+    "import",
+    "masks",
+    "choose_templates",
+    "measure",
+    "static",
+    "template",
+    "tracks2d",
+    "track",
+    "appearance",
+    "export",
+    "eval"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "sequence": "Date01_Sub01_chairwood_hand",
+  "prompts": [
+    "person",
+    "chair"
+  ],
+  "done": [
+    "static",
+    "template",
+    "tracks2d",
+    "track",
+    "appearance",
+    "export",
+    "eval",
+    "import",
+    "masks",
+    "choose_templates",
+    "measure"
+  ]
+}

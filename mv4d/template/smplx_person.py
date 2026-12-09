@@ -42,28 +42,57 @@ def load_easymocap_params(path: Path) -> dict:
     return {k: np.asarray(v, np.float32) for k, v in person.items() if k != "id"}
 
 
+def easymocap_to_smplx(params: dict, model) -> dict:
+    """EasyMocap's SMPL-X parameters -> keyword arguments of an `smplx` model, same vertices.
+
+    EasyMocap stores 3 zeros for the root in front of the body pose (poses[3:66] is the body),
+    and applies Rh about the ORIGIN, then adds Th; `smplx` rotates about the pelvis joint, so
+    transl = Th + R(Rh) J0 - J0 with J0 the pelvis of the shaped body at rest."""
+    import cv2
+    t = lambda a: torch.tensor(np.asarray(a, np.float32)).view(1, -1)
+    betas = t(params.get("shapes", np.zeros((1, 10))))
+    rh = np.asarray(params.get("Rh", np.zeros((1, 3))), np.float64).reshape(3)
+    with torch.no_grad():
+        j0 = model(betas=betas).joints[0, 0].numpy().astype(np.float64)
+    R = cv2.Rodrigues(rh)[0]
+    th = np.asarray(params.get("Th", np.zeros((1, 3))), np.float64).reshape(3)
+    poses = np.asarray(params.get("poses", np.zeros((1, 66))), np.float32).reshape(-1)
+    return {"betas": betas, "global_orient": t(rh), "transl": t(th + R @ j0 - j0),
+            "body_pose": t(poses[3:66])}
+
+
 class SMPLXMotion:
-    """Motion model: SMPL-X pose parameters per frame; shape and offsets fixed."""
+    """Motion model: SMPL-X body pose per frame, plus a global rigid transform about the centre
+    ("g_rot", "g_trans", the names the tracker's rigid-first fit and hull snap use). Shape,
+    offsets and the rest frame's root placement are fixed. init_params() is the rest frame's
+    pose, so it gives exactly the template's vertices."""
     kind = "smplx"
 
     def __init__(self, template: Template, model_dir: str = "models", device="cpu"):
         import smplx                                     # pip install smplx
+        from ..track.motion import axis_angle_to_matrix
+        self._aa2m = axis_angle_to_matrix
         self.device = device
         self.model = smplx.create(model_dir, model_type="smplx", gender="neutral", use_pca=False,
                                   num_betas=10).to(device)
-        self.betas = torch.tensor(template.data["betas"], device=device).view(1, -1)
-        self.offsets = torch.tensor(template.data["offsets"], device=device)
+        d = template.data
+        t = lambda k: torch.tensor(np.asarray(d[k], np.float32), device=device).view(1, -1)
+        self.betas = t("betas")
+        self.orient, self.transl, self.rest_body_pose = t("global_orient"), t("transl"), t("body_pose")
+        self.offsets = torch.tensor(d["offsets"], device=device)
         self.rest = torch.tensor(template.verts, device=device, dtype=torch.float32)
         self.centre = self.rest.mean(0)
 
     def init_params(self) -> dict:
-        z = lambda n: torch.zeros(1, n, device=self.device)
-        return {"global_orient": z(3), "transl": z(3), "body_pose": z(63),
-                "left_hand_pose": z(45), "right_hand_pose": z(45), "jaw_pose": z(3)}
+        z = lambda: torch.zeros(3, device=self.device)
+        return {"body_pose": self.rest_body_pose[0].clone(), "g_rot": z(), "g_trans": z()}
 
     def verts(self, p: dict) -> torch.Tensor:
-        out = self.model(betas=self.betas, **p)
-        return out.vertices[0] + self.offsets
+        out = self.model(betas=self.betas, global_orient=self.orient, transl=self.transl,
+                         body_pose=p["body_pose"].view(1, -1))
+        v = out.vertices[0] + self.offsets
+        Rg = self._aa2m(p["g_rot"])
+        return (v - self.centre) @ Rg.T + self.centre + p["g_trans"]
 
     def regulariser(self, p: dict) -> torch.Tensor:
         # keep poses small (a proper pose prior such as VPoser can replace this)
@@ -73,7 +102,10 @@ class SMPLXMotion:
 class SMPLXPersonAdapter(TemplateAdapter):
     name = "smplx_person"
 
-    def __init__(self, easymocap_dir: str, model_dir: str = "models", offset_iters: int = 200):
+    # offset_iters=0: no clothing offsets. They are added in world space after posing, so they do not
+    # turn with the limbs and every bent pose fails the tracker's stretch guard (EASYMOCAP_NOTES.md).
+    # The bare body still matches the masks at IoU ~0.77 on every frame.
+    def __init__(self, easymocap_dir: str, model_dir: str = "models", offset_iters: int = 0):
         self.easymocap_dir, self.model_dir, self.offset_iters = Path(easymocap_dir), model_dir, offset_iters
 
     def build(self, capture: Capture, obj: int, rest_frame: int) -> Template:
@@ -81,15 +113,14 @@ class SMPLXPersonAdapter(TemplateAdapter):
         files = sorted(self.easymocap_dir.glob("*.json"))
         params = load_easymocap_params(files[rest_frame])
         model = smplx.create(self.model_dir, model_type="smplx", gender="neutral", use_pca=False, num_betas=10)
-        to_t = lambda k, n: torch.tensor(params.get(k, np.zeros((1, n))), dtype=torch.float32).view(1, -1)
+        kw = easymocap_to_smplx(params, model)
         with torch.no_grad():
-            out = model(betas=to_t("shapes", 10), global_orient=to_t("Rh", 3), transl=to_t("Th", 3),
-                        body_pose=to_t("poses", 63)[:, :63])
+            out = model(**kw)
         v = out.vertices[0].numpy()
         f = model.faces.astype(np.int64)
         offsets = fit_offsets(v, f, *load_rest_hull_mesh(capture, obj, rest_frame), iters=self.offset_iters)
         return Template(v + offsets, f, motion="smplx", obj=obj, rest_frame=rest_frame, adapter=self.name,
-                        data={"betas": params.get("shapes", np.zeros((1, 10))), "offsets": offsets})
+                        data={"offsets": offsets, **{k: x.numpy() for k, x in kw.items()}})
 
 
 def fit_offsets(v: np.ndarray, f: np.ndarray, hull_v: np.ndarray, hull_f: np.ndarray, iters: int = 200,

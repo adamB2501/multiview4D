@@ -1,0 +1,1047 @@
+diff --git a/mv4d/external/hunyuan3d.py b/mv4d/external/hunyuan3d.py
+index 7482c7c..381a978 100644
+--- a/mv4d/external/hunyuan3d.py
++++ b/mv4d/external/hunyuan3d.py
+@@ -29,7 +29,8 @@ VIEWS = ("front", "left", "back", "right")
+ _PIPE = {}
+ 
+ 
+-def generate_in_process(views: dict[str, str], out: str, seed: int = 0, steps: int = 50) -> str:
++def generate_in_process(views: dict[str, str], out: str, seed: int = 0, steps: int = 50,
++                        max_faces: int = 10000) -> str:
+     """views: {"front" | "left" | "back" | "right": path of an RGBA png (alpha = the object)}."""
+     import torch
+     from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+@@ -39,6 +40,13 @@ def generate_in_process(views: dict[str, str], out: str, seed: int = 0, steps: i
+     images = {k: Image.open(v).convert("RGBA") for k, v in views.items()}
+     mesh = _PIPE["pipe"](image=images, num_inference_steps=steps, octree_resolution=380, num_chunks=20000,
+                          generator=torch.manual_seed(seed), output_type="trimesh")[0]
++    # Hunyuan's raw mesh has ~440k faces: aligning it (72 orientations x 4 CPU renders) and
++    # tracking it take hours. ~10k faces is the scale of the hull templates.
++    if len(mesh.faces) > max_faces:
++        try:
++            mesh = mesh.simplify_quadric_decimation(face_count=max_faces)
++        except Exception as e:                                   # noqa: BLE001 (needs fast_simplification)
++            print(f"warning: mesh not simplified ({e}); pip install fast_simplification", flush=True)
+     Path(out).parent.mkdir(parents=True, exist_ok=True)
+     mesh.export(out)
+     return out
+diff --git a/mv4d/external/sam.py b/mv4d/external/sam.py
+index 80c267f..6de8d91 100644
+--- a/mv4d/external/sam.py
++++ b/mv4d/external/sam.py
+@@ -64,9 +64,32 @@ def _predictor():
+         except ImportError as e:
+             raise ImportError("SAM 3 is not installed: see github.com/facebookresearch/sam3") from e
+         _PREDICTOR = build_sam3_multiplex_video_predictor(checkpoint_path=sam_checkpoint(), use_fa3=False)
++        _drop_unsupported_init_kwargs(_PREDICTOR.model)
++        # the detector runs 16 frames at once by default: peak 21.5 GB, more than a 16 GB GPU
++        # (the driver then spills into system RAM, ~10x slower). 4 frames: peak 8.8 GB.
++        if hasattr(_PREDICTOR.model, "batched_grounding_batch_size"):
++            _PREDICTOR.model.batched_grounding_batch_size = 4
+     return _PREDICTOR
+ 
+ 
++def _drop_unsupported_init_kwargs(model) -> None:
++    """SAM 3's start_session passes offload_state_to_cpu (and maybe other options) to
++    model.init_state, but the SAM 3.1 multiplex model's init_state does not accept it
++    (TypeError in the current sam3 repository). Keep only the arguments it accepts."""
++    import functools
++    import inspect
++    init = model.init_state
++    params = inspect.signature(init).parameters
++    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
++        return
++
++    @functools.wraps(init)
++    def init_state(*args, **kwargs):
++        return init(*args, **{k: v for k, v in kwargs.items() if k in params})
++
++    model.init_state = init_state
++
++
+ def sam3_instances(frame_paths: list[Path], prompt: str) -> list[dict[int, np.ndarray]]:
+     """Instance masks of every object matching `prompt`, for every frame of one camera.
+ 
+@@ -77,9 +100,15 @@ def sam3_instances(frame_paths: list[Path], prompt: str) -> list[dict[int, np.nd
+     out: dict[int, dict[int, np.ndarray]] = {}
+     with tempfile.TemporaryDirectory() as td:
+         folder = _jpeg_folder(frame_paths, Path(td))
+-        sid = predictor.handle_request(dict(type="start_session", resource_path=str(folder)))["session_id"]
++        # frames stay in CPU memory: on a 16 GB GPU, keeping them on the GPU filled it up
++        sid = predictor.handle_request(dict(type="start_session", resource_path=str(folder),
++                                            offload_video_to_cpu=True))["session_id"]
+         predictor.handle_request(dict(type="add_prompt", session_id=sid, frame_index=0, text=prompt))
+-        for r in predictor.handle_stream_request(dict(type="propagate_in_video", session_id=sid)):
++        # forward only (the prompt is on frame 0); drop each frame's cached output once read,
++        # otherwise GPU memory grows with every frame and a 16 GB GPU slows to a crawl
++        for r in predictor.handle_stream_request(dict(type="propagate_in_video", session_id=sid,
++                                                      propagation_direction="forward",
++                                                      evict_cached_frame_outputs=True)):
+             o = r["outputs"]
+             masks = np.asarray(o["out_binary_masks"]).astype(bool)        # (n, H, W)
+             ids = np.asarray(o["out_obj_ids"]).astype(int)                # (n,)
+diff --git a/mv4d/importers/behave.py b/mv4d/importers/behave.py
+index 4b6ffec..311e401 100644
+--- a/mv4d/importers/behave.py
++++ b/mv4d/importers/behave.py
+@@ -80,9 +80,12 @@ def background_points(calibs: Path, date: str, kin: list[dict], step: int = 4, m
+ 
+ 
+ def fit_floor(points: np.ndarray, up_prior: np.ndarray, iters: int = 2000, tol: float = 0.02,
+-              max_tilt_deg: float = 30.0, seed: int = 0):
++              max_tilt_deg: float = 30.0, seed: int = 0, below: np.ndarray | None = None,
++              min_clearance: float = 0.3):
+     """RANSAC plane among planes whose normal is within `max_tilt_deg` of `up_prior`
+     (walls and table sides are excluded), then least squares on the inliers.
++    below: optional camera centres (N, 3); only planes at least `min_clearance` metres under
++    all of them are kept (otherwise the ceiling can win).
+     Returns (unit normal n pointing up, offset d with n.X + d = 0, inlier fraction, inlier RMS in m)."""
+     rng = np.random.default_rng(seed)
+     P = points[rng.choice(len(points), min(len(points), 200_000), replace=False)]
+@@ -97,6 +100,8 @@ def fit_floor(points: np.ndarray, up_prior: np.ndarray, iters: int = 2000, tol:
+         n /= np.linalg.norm(n)
+         if abs(n @ up) < cos_max:
+             continue
++        if below is not None and ((below - a) @ (n if n @ up > 0 else -n)).min() < min_clearance:
++            continue
+         count = int((np.abs((P - a) @ n) < tol).sum())
+         if count > best_count:
+             best, best_count = (n, a), count
+@@ -209,7 +214,8 @@ def import_behave(videos: Path, seq: str, calibs: Path, out: Path, fps: float =
+     # 3. floor at y = 0, y up
+     up_prior = -np.mean([kk["R_kw"][:, 1] for kk in kin], 0)    # Kinect image y points down
+     pts = background_points(calibs, date, kin)
+-    n, d, frac, rms = fit_floor(pts, up_prior)
++    # the floor is below the cameras: on real BEHAVE data the largest horizontal plane is the ceiling
++    n, d, frac, rms = fit_floor(pts, up_prior, below=np.stack([kk["t_kw"] for kk in kin]))
+     centres = np.stack([c.center for c in cams])
+     Rw, o = floor_frame(n, d, centres)
+     for c in cams:
+diff --git a/mv4d/measure/stage.py b/mv4d/measure/stage.py
+index 796a95a..66ef817 100644
+--- a/mv4d/measure/stage.py
++++ b/mv4d/measure/stage.py
+@@ -65,6 +65,7 @@ def run_measure(capture: Capture, resolution: int = 128, frames: list[int] | Non
+         frame_rep = {"depth_scale_shift": scales}
+         for k, g in hulls.items():
+             d = Capture.obj_dir(out, k)
++            d.mkdir(parents=True, exist_ok=True)        # an empty hull writes no mesh, the rest still goes here
+             if g.occ.any():
+                 v, f = grid_to_mesh(g)
+                 save_mesh(d / f"hull_{i:05d}.ply", v, f)
+diff --git a/mv4d/pipeline.py b/mv4d/pipeline.py
+index 0102ee5..582fc70 100644
+--- a/mv4d/pipeline.py
++++ b/mv4d/pipeline.py
+@@ -149,7 +149,8 @@ def stage_track(cap: Capture, only: list[int] | None = None, **cfg_kw) -> dict:
+     from .track.tracker import TrackConfig, Tracker, save_result
+     rep = {}
+     for o in _objects(cap, only):
+-        res = Tracker(cap, Template.load(cap, o["id"]), TrackConfig(**cfg_kw)).run()
++        # objects.json "motion": "rigid" moves a generated (ai/hull) template without deforming it
++        res = Tracker(cap, Template.load(cap, o["id"]), TrackConfig(**cfg_kw), motion=o.get("motion")).run()
+         save_result(cap, res)
+         rep[o["id"]] = res["report"]
+     return rep
+diff --git a/mv4d/template/smplx_person.py b/mv4d/template/smplx_person.py
+index 3bd57ea..eda3189 100644
+--- a/mv4d/template/smplx_person.py
++++ b/mv4d/template/smplx_person.py
+@@ -42,28 +42,57 @@ def load_easymocap_params(path: Path) -> dict:
+     return {k: np.asarray(v, np.float32) for k, v in person.items() if k != "id"}
+ 
+ 
++def easymocap_to_smplx(params: dict, model) -> dict:
++    """EasyMocap's SMPL-X parameters -> keyword arguments of an `smplx` model, same vertices.
++
++    EasyMocap stores 3 zeros for the root in front of the body pose (poses[3:66] is the body),
++    and applies Rh about the ORIGIN, then adds Th; `smplx` rotates about the pelvis joint, so
++    transl = Th + R(Rh) J0 - J0 with J0 the pelvis of the shaped body at rest."""
++    import cv2
++    t = lambda a: torch.tensor(np.asarray(a, np.float32)).view(1, -1)
++    betas = t(params.get("shapes", np.zeros((1, 10))))
++    rh = np.asarray(params.get("Rh", np.zeros((1, 3))), np.float64).reshape(3)
++    with torch.no_grad():
++        j0 = model(betas=betas).joints[0, 0].numpy().astype(np.float64)
++    R = cv2.Rodrigues(rh)[0]
++    th = np.asarray(params.get("Th", np.zeros((1, 3))), np.float64).reshape(3)
++    poses = np.asarray(params.get("poses", np.zeros((1, 66))), np.float32).reshape(-1)
++    return {"betas": betas, "global_orient": t(rh), "transl": t(th + R @ j0 - j0),
++            "body_pose": t(poses[3:66])}
++
++
+ class SMPLXMotion:
+-    """Motion model: SMPL-X pose parameters per frame; shape and offsets fixed."""
++    """Motion model: SMPL-X body pose per frame, plus a global rigid transform about the centre
++    ("g_rot", "g_trans", the names the tracker's rigid-first fit and hull snap use). Shape,
++    offsets and the rest frame's root placement are fixed. init_params() is the rest frame's
++    pose, so it gives exactly the template's vertices."""
+     kind = "smplx"
+ 
+     def __init__(self, template: Template, model_dir: str = "models", device="cpu"):
+         import smplx                                     # pip install smplx
++        from ..track.motion import axis_angle_to_matrix
++        self._aa2m = axis_angle_to_matrix
+         self.device = device
+         self.model = smplx.create(model_dir, model_type="smplx", gender="neutral", use_pca=False,
+                                   num_betas=10).to(device)
+-        self.betas = torch.tensor(template.data["betas"], device=device).view(1, -1)
+-        self.offsets = torch.tensor(template.data["offsets"], device=device)
++        d = template.data
++        t = lambda k: torch.tensor(np.asarray(d[k], np.float32), device=device).view(1, -1)
++        self.betas = t("betas")
++        self.orient, self.transl, self.rest_body_pose = t("global_orient"), t("transl"), t("body_pose")
++        self.offsets = torch.tensor(d["offsets"], device=device)
+         self.rest = torch.tensor(template.verts, device=device, dtype=torch.float32)
+         self.centre = self.rest.mean(0)
+ 
+     def init_params(self) -> dict:
+-        z = lambda n: torch.zeros(1, n, device=self.device)
+-        return {"global_orient": z(3), "transl": z(3), "body_pose": z(63),
+-                "left_hand_pose": z(45), "right_hand_pose": z(45), "jaw_pose": z(3)}
++        z = lambda: torch.zeros(3, device=self.device)
++        return {"body_pose": self.rest_body_pose[0].clone(), "g_rot": z(), "g_trans": z()}
+ 
+     def verts(self, p: dict) -> torch.Tensor:
+-        out = self.model(betas=self.betas, **p)
+-        return out.vertices[0] + self.offsets
++        out = self.model(betas=self.betas, global_orient=self.orient, transl=self.transl,
++                         body_pose=p["body_pose"].view(1, -1))
++        v = out.vertices[0] + self.offsets
++        Rg = self._aa2m(p["g_rot"])
++        return (v - self.centre) @ Rg.T + self.centre + p["g_trans"]
+ 
+     def regulariser(self, p: dict) -> torch.Tensor:
+         # keep poses small (a proper pose prior such as VPoser can replace this)
+@@ -73,7 +102,10 @@ class SMPLXMotion:
+ class SMPLXPersonAdapter(TemplateAdapter):
+     name = "smplx_person"
+ 
+-    def __init__(self, easymocap_dir: str, model_dir: str = "models", offset_iters: int = 200):
++    # offset_iters=0: no clothing offsets. They are added in world space after posing, so they do not
++    # turn with the limbs and every bent pose fails the tracker's stretch guard (EASYMOCAP_NOTES.md).
++    # The bare body still matches the masks at IoU ~0.77 on every frame.
++    def __init__(self, easymocap_dir: str, model_dir: str = "models", offset_iters: int = 0):
+         self.easymocap_dir, self.model_dir, self.offset_iters = Path(easymocap_dir), model_dir, offset_iters
+ 
+     def build(self, capture: Capture, obj: int, rest_frame: int) -> Template:
+@@ -81,15 +113,14 @@ class SMPLXPersonAdapter(TemplateAdapter):
+         files = sorted(self.easymocap_dir.glob("*.json"))
+         params = load_easymocap_params(files[rest_frame])
+         model = smplx.create(self.model_dir, model_type="smplx", gender="neutral", use_pca=False, num_betas=10)
+-        to_t = lambda k, n: torch.tensor(params.get(k, np.zeros((1, n))), dtype=torch.float32).view(1, -1)
++        kw = easymocap_to_smplx(params, model)
+         with torch.no_grad():
+-            out = model(betas=to_t("shapes", 10), global_orient=to_t("Rh", 3), transl=to_t("Th", 3),
+-                        body_pose=to_t("poses", 63)[:, :63])
++            out = model(**kw)
+         v = out.vertices[0].numpy()
+         f = model.faces.astype(np.int64)
+         offsets = fit_offsets(v, f, *load_rest_hull_mesh(capture, obj, rest_frame), iters=self.offset_iters)
+         return Template(v + offsets, f, motion="smplx", obj=obj, rest_frame=rest_frame, adapter=self.name,
+-                        data={"betas": params.get("shapes", np.zeros((1, 10))), "offsets": offsets})
++                        data={"offsets": offsets, **{k: x.numpy() for k, x in kw.items()}})
+ 
+ 
+ def fit_offsets(v: np.ndarray, f: np.ndarray, hull_v: np.ndarray, hull_f: np.ndarray, iters: int = 200,
+diff --git a/mv4d/track/tracker.py b/mv4d/track/tracker.py
+index 5159f3e..b291739 100644
+--- a/mv4d/track/tracker.py
++++ b/mv4d/track/tracker.py
+@@ -15,8 +15,18 @@ For each frame, starting from the rest frame and going forwards (then backwards)
+    IoU in every camera, ignoring pixels covered by other objects. If one camera
+    is below `iou_fail`, re-initialise the frame with a rigid ICP onto the
+    object's visual hull for that frame and optimise again.
+-5. After all frames: "global" sweeps that re-optimise each frame with its
+-   neighbours on both sides, which removes remaining jitter.
++5. Guard: a frame is rejected when the mesh stretches or crumples (edge lengths
++   far from the template's), leaves the capture area, or its IoU collapses
++   compared with the previous frame. It is then re-fitted rigidly from the
++   previous frame, or the previous pose is kept ("hold"): one bad frame can no
++   longer send the mesh off to hundreds of metres.
++6. After all frames: "global" sweeps that re-optimise each frame with its
++   neighbours on both sides, which removes remaining jitter (same guard).
++
++Shape safety: every frame is first fitted RIGIDLY (global rotation + translation
++only); the deformation is optimised only after that, never at the rest frame
++(the template's shape is kept as it is), and never when most of the object is
++hidden (too little evidence: the object then moves rigidly).
+ 
+ Output (track/obj_kk/): verts.npy (T, V, 3), faces.npy, params.npz, report.json
+ """
+@@ -50,6 +60,10 @@ class TrackConfig:
+     global_sweeps: int = 1
+     global_iters: int = 25
+     use_points: bool = True               # use the object's fused depth points (E_pts)
++    max_stretch: float = 0.15             # reject a frame whose edges change length by more than 15 % on average
++    iou_drop: float = 0.6                 # reject a frame whose mean IoU falls below 60 % of the previous frame's
++    min_visible: float = 0.35             # below this fraction of its rest-frame pixels, an object moves rigidly
++    area_margin: float = 0.5              # metres around the capture area the object's centre may go
+     weights: Weights = field(default_factory=Weights)
+     lr: dict = field(default_factory=lambda: {"rot": 0.01, "trans": 0.004, "rot6d": 0.01,
+                                               "g_rot": 0.01, "g_trans": 0.004})
+@@ -59,7 +73,7 @@ class TrackConfig:
+ 
+ class Tracker:
+     def __init__(self, capture: Capture, template: Template, cfg: TrackConfig | None = None,
+-                 cam_subset: list[int] | None = None):
++                 cam_subset: list[int] | None = None, motion: str | None = None):
+         self.cap, self.tpl = capture, template
+         self.obj = template.obj
+         self.cfg = cfg or TrackConfig()
+@@ -68,10 +82,22 @@ class Tracker:
+         self.cam_idx = cam_subset if cam_subset is not None else list(range(len(cams)))
+         self.cams = [cams[i] for i in self.cam_idx]
+         self.T = capture.num_frames()
+-        kw = {"n_nodes": self.cfg.n_nodes} if template.motion == "graph" else {}
+-        if template.motion == "smplx":
++        self.motion_kind = motion or template.motion      # objects.json "motion" can force "rigid"
++        kw = {"n_nodes": self.cfg.n_nodes} if self.motion_kind == "graph" else {}
++        if self.motion_kind == "smplx":
+             kw = {"template": template}
+-        self.motion = make_motion(template.motion, template.verts, dev, **kw)
++        self.motion = make_motion(self.motion_kind, template.verts, dev, **kw)
++        self.global_keys = ["rot", "trans"] if self.motion.kind == "rigid" else ["g_rot", "g_trans"]
++        e = np.unique(np.sort(np.concatenate([template.faces[:, [0, 1]], template.faces[:, [1, 2]],
++                                              template.faces[:, [2, 0]]]), 1), axis=0)
++        self.edges = e
++        self.rest_len = np.maximum(np.linalg.norm(template.verts[e[:, 0]] - template.verts[e[:, 1]], axis=1), 1e-9)
++        try:
++            from ..area import CaptureArea
++            lo, hi = CaptureArea.of(capture).box()
++            self.bounds = (lo - self.cfg.area_margin, hi + self.cfg.area_margin)
++        except Exception:                                          # noqa: BLE001 (no cameras file in some tests)
++            self.bounds = None
+         self.faces_np = template.faces
+         self.faces = torch.tensor(template.faces, dtype=torch.long, device=dev)
+         v, f = template.verts, template.faces
+@@ -86,6 +112,7 @@ class Tracker:
+         self.has_depth_points = self.cfg.use_points and any(self.measure_dir.glob("points_*.ply"))
+         self.tracks = self._load_tracks()
+         self._targets: dict = {}
++        self.rest_pixels = max(self.pixels(template.rest_frame), 1)
+         if self.cfg.weights.photo > 0:
+             self._init_reference_colours()
+ 
+@@ -101,6 +128,13 @@ class Tracker:
+     def labels(self, t: int) -> list[np.ndarray]:
+         return [self.cap.read_labels(c.name, t) for c in self.cams]
+ 
++    def pixels(self, t: int) -> int:
++        """How many pixels show this object in frame t, summed over the cameras."""
++        return int(sum((lab == self.obj).sum() for lab in self.labels(t)))
++
++    def visible_fraction(self, t: int) -> float:
++        return self.pixels(t) / self.rest_pixels
++
+     def targets(self, t: int, s: float) -> FrameTargets:
+         key = (t, s)
+         if key not in self._targets:
+@@ -180,9 +214,11 @@ class Tracker:
+         E = E + w.reg * self.motion.regulariser(p) + w.temp * 1e3 * e_temp(p, prev1, prev2, nxt)
+         return E
+ 
+-    def optimise(self, p0: dict, t: int, prev1=None, prev2=None, nxt=None, levels=None, iters=None) -> dict:
+-        p = {k: v.detach().clone().requires_grad_(True) for k, v in p0.items()}
+-        groups = [{"params": [v], "lr": self.cfg.lr.get(k, 0.005)} for k, v in p.items()]
++    def optimise(self, p0: dict, t: int, prev1=None, prev2=None, nxt=None, levels=None, iters=None,
++                 only: list[str] | None = None) -> dict:
++        """only: optimise these parameters and keep the others fixed (e.g. the global rigid motion)."""
++        p = {k: v.detach().clone().requires_grad_(only is None or k in only) for k, v in p0.items()}
++        groups = [{"params": [v], "lr": self.cfg.lr.get(k, 0.005)} for k, v in p.items() if v.requires_grad]
+         opt = torch.optim.Adam(groups)
+         levels = levels or self.cfg.levels
+         iters = iters or self.cfg.iters
+@@ -225,6 +261,34 @@ class Tracker:
+             out.append(float((r & mm).sum() / u) if u else 1.0)
+         return out
+ 
++    def stretch(self, verts: np.ndarray) -> float:
++        """Mean relative change of edge length vs the template (0 = shape kept; crumpling or
++        stretching makes it grow)."""
++        e = self.edges
++        return float(np.abs(np.linalg.norm(verts[e[:, 0]] - verts[e[:, 1]], axis=1) / self.rest_len - 1).mean())
++
++    def problems(self, verts: np.ndarray, ious: list[float], ref_iou: float | None, visible: float) -> list[str]:
++        out = []
++        if not np.isfinite(verts).all():
++            return ["not finite"]
++        st = self.stretch(verts)
++        if self.motion.kind != "rigid" and st > self.cfg.max_stretch:
++            out.append(f"stretch {st:.2f}")
++        if self.bounds is not None:
++            c = verts.mean(0)
++            if (c < self.bounds[0]).any() or (c > self.bounds[1]).any():
++                out.append("left the capture area")
++        if ref_iou is not None and visible >= self.cfg.min_visible and np.mean(ious) < self.cfg.iou_drop * ref_iou:
++            out.append(f"IoU dropped {ref_iou:.2f} -> {np.mean(ious):.2f}")
++        return out
++
++    def fit(self, init: dict, t: int, prev1=None, prev2=None, deform: bool = True) -> dict:
++        """Rigid first (global rotation + translation), then the deformation if allowed."""
++        p = self.optimise(init, t, prev1, prev2, only=self.global_keys)
++        if deform and self.motion.kind != "rigid":
++            p = self.optimise(p, t, prev1, prev2)
++        return p
++
+     def reinit(self, p: dict, t: int) -> dict:
+         """Rigidly snap the current mesh onto this frame's visual hull (ICP), as a new start."""
+         hull = self.measure_dir / f"hull_{t:05d}.ply"
+@@ -253,28 +317,54 @@ class Tracker:
+         params: dict[int, dict] = {}
+         report = {"frames": {}, "reinit": []}
+         order = [list(range(r, self.T)), list(range(r - 1, -1, -1))]
++        report["rejected"] = []
+         for seq in order:
+             for n, t in enumerate(seq):
++                visible = self.visible_fraction(t)
++                deform = t != r and visible >= self.cfg.min_visible
+                 if t == r:
+                     prev1 = prev2 = None
+                     init = self.motion.init_params()
++                    ref_iou = None
+                 else:
+                     step = 1 if seq[0] >= r else -1
+                     prev1 = params[t - step]
+                     prev2 = params.get(t - 2 * step)
+-                    init = ({k: 2 * prev1[k] - prev2[k] for k in prev1} if prev2 is not None else prev1)
+-                p = self.optimise(init, t, prev1, prev2)
++                    ref_iou = float(np.mean(report["frames"][t - step]["iou"]))
++                    # constant-velocity guess for the global motion only (extrapolating hundreds of
++                    # node parameters amplifies their noise)
++                    init = {k: (2 * prev1[k] - prev2[k] if prev2 is not None and k in self.global_keys else prev1[k])
++                            for k in prev1}
++                p = self.fit(init, t, prev1, prev2, deform)
+                 ious = self.iou(self.verts_np(p), t)
+                 if min(ious) < self.cfg.iou_fail and t != r:
+-                    p2 = self.optimise(self.reinit(p, t), t, prev1, None)
++                    p2 = self.fit(self.reinit(p, t), t, prev1, None, deform)
+                     ious2 = self.iou(self.verts_np(p2), t)
+                     report["reinit"].append({"frame": t, "iou_before": min(ious), "iou_after": min(ious2)})
+                     if min(ious2) > min(ious):
+                         p, ious = p2, ious2
++                why = self.problems(self.verts_np(p), ious, ref_iou, visible) if t != r else []
++                action = None
++                if why:
++                    # fall back: refit rigidly from the previous pose (snapped onto the hull), else hold it
++                    cands = []
++                    for name, start in (("rigid refit", prev1), ("rigid refit from hull", self.reinit(prev1, t))):
++                        q = self.fit(start, t, prev1, None, deform=False)
++                        qi = self.iou(self.verts_np(q), t)
++                        if not self.problems(self.verts_np(q), qi, ref_iou, visible):
++                            cands.append((float(np.mean(qi)), name, q, qi))
++                    if cands:
++                        _, action, p, ious = max(cands, key=lambda c: c[0])
++                    else:
++                        action, p = "hold", {k: v.clone() for k, v in prev1.items()}
++                        ious = self.iou(self.verts_np(p), t)
++                    report["rejected"].append({"frame": t, "why": why, "action": action})
+                 params[t] = p
+-                report["frames"][t] = {"iou": ious}
++                report["frames"][t] = {"iou": ious, "visible": round(visible, 3),
++                                       "stretch": round(self.stretch(self.verts_np(p)), 4)}
+                 if self.cfg.verbose:
+-                    print(f"frame {t:4d}  IoU per camera {np.round(ious, 3)}", flush=True)
++                    print(f"frame {t:4d}  IoU per camera {np.round(ious, 3)}"
++                          + (f"  rejected ({', '.join(why)}): {action}" if why else ""), flush=True)
+ 
+         for sweep in range(self.cfg.global_sweeps):
+             for t in range(self.T):
+@@ -282,15 +372,22 @@ class Tracker:
+                 prev2 = params.get(t - 2)
+                 if t == r:
+                     continue
+-                params[t] = self.optimise(params[t], t, prev1, prev2 if prev1 is not None else None, nxt,
+-                                          levels=self.cfg.levels[-1:], iters=(self.cfg.global_iters,))
++                q = self.optimise(params[t], t, prev1, prev2 if prev1 is not None else None, nxt,
++                                  levels=self.cfg.levels[-1:], iters=(self.cfg.global_iters,),
++                                  only=None if report["frames"][t]["visible"] >= self.cfg.min_visible
++                                  else self.global_keys)
++                vq = self.verts_np(q)
++                qi = self.iou(vq, t)
++                if not self.problems(vq, qi, float(np.mean(report["frames"][t]["iou"])), 1.0):
++                    params[t] = q
+             for t in range(self.T):
+                 report["frames"][t]["iou_final"] = self.iou(self.verts_np(params[t]), t)
+ 
+         verts = np.stack([self.verts_np(params[t]) for t in range(self.T)]).astype(np.float32)
+         all_iou = np.array([report["frames"][t].get("iou_final", report["frames"][t]["iou"]) for t in range(self.T)])
+         report.update(mean_iou=float(all_iou.mean()), min_iou=float(all_iou.min()),
+-                      seconds=time.time() - t0, motion=self.tpl.motion, adapter=self.tpl.adapter, obj=self.obj,
++                      mean_stretch=float(np.mean([self.stretch(v) for v in verts])),
++                      seconds=time.time() - t0, motion=self.motion.kind, adapter=self.tpl.adapter, obj=self.obj,
+                       cameras=[c.name for c in self.cams])
+         self.params = params
+         return {"verts": verts, "faces": self.faces_np, "params": params, "report": report}
+diff --git a/tools/easymocap/1_install_env.sh b/tools/easymocap/1_install_env.sh
+new file mode 100755
+index 0000000..88f9e86
+--- /dev/null
++++ b/tools/easymocap/1_install_env.sh
+@@ -0,0 +1,53 @@
++#!/usr/bin/env bash
++# EasyMocap env (.venv-easymocap): its own small packages first, then the main .venv's packages
++# (torch 2.15 + CUDA, numpy, opencv...) through a .pth file, so no 3 GB re-download and
++# nothing installed here can change .venv.
++set -e
++cd ~/multiview4D
++UV=/home/youss/.local/bin/uv
++pkill -f "uv pip install.*venv-easymocap" 2>/dev/null || true
++rm -rf .venv-easymocap
++"$UV" venv -q --python 3.12 .venv-easymocap
++PY=$PWD/.venv-easymocap/bin/python
++OWN=$("$PY" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
++MAIN=$(.venv/bin/python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
++# a .pth line is appended to sys.path, AFTER this env's own site-packages
++echo "$MAIN" > "$OWN/zz_main_venv.pth"
++"$PY" -c "import torch, numpy; print('torch', torch.__version__, 'cuda', torch.cuda.is_available(), 'numpy', numpy.__version__)"
++echo "== EasyMocap's extra packages (none of them pull torch or numpy: --no-deps)"
++MISSING=$("$PY" - <<'EOF'
++import importlib.util as u
++need = {"ipdb": "ipdb", "joblib": "joblib", "tqdm": "tqdm", "yacs": "yacs", "tabulate": "tabulate",
++        "termcolor": "termcolor", "func_timeout": "func_timeout", "chumpy": "chumpy", "smplx": "smplx",
++        "pyrender": "pyrender", "trimesh": "trimesh", "yaml": "PyYAML", "cv2": "opencv-python",
++        "scipy": "scipy", "tensorboard": "tensorboard", "gdown": "gdown", "pycocotools": "pycocotools",
++        "freetype": "freetype-py", "pyglet": "pyglet", "OpenGL": "PyOpenGL", "imageio": "imageio",
++        "networkx": "networkx", "IPython": "ipython", "six": "six", "decorator": "decorator"}
++print(" ".join(p for m, p in need.items() if u.find_spec(m) is None))
++EOF
++)
++echo "installing: $MISSING"
++UV_HTTP_TIMEOUT=900 "$UV" pip install -q --python "$PY" pip "setuptools<81" wheel
++# chumpy's setup.py imports pip and is not declared: build it without isolation
++if echo " $MISSING " | grep -q " chumpy "; then
++  UV_HTTP_TIMEOUT=900 "$UV" pip install -q --python "$PY" --no-deps --no-build-isolation chumpy
++  MISSING=$(echo " $MISSING " | sed 's/ chumpy / /')
++fi
++[ -z "${MISSING// }" ] || UV_HTTP_TIMEOUT=900 "$UV" pip install -q --python "$PY" --no-deps $MISSING
++# ipython (for ipdb) needs a few small helpers
++UV_HTTP_TIMEOUT=900 "$UV" pip install -q --python "$PY" --no-deps \
++    traitlets jedi parso pexpect ptyprocess prompt_toolkit wcwidth pygments matplotlib-inline stack_data \
++    executing asttokens pure_eval 2>/dev/null || true
++echo "== EasyMocap itself (editable, no dependency resolution)"
++"$UV" pip install -q --python "$PY" --no-deps --no-build-isolation -e third_party/EasyMocap
++echo "== import check"
++"$PY" - <<'EOF'
++import torch, numpy, cv2
++print("torch", torch.__version__, "numpy", numpy.__version__, "opencv", cv2.__version__, "gpu", torch.cuda.get_device_name(0))
++for m in ["easymocap", "chumpy", "smplx", "pyrender", "yacs", "easymocap.estimator.yolohrnet_wrapper",
++          "easymocap.smplmodel", "easymocap.pipeline"]:
++    try:
++        __import__(m); print("ok  ", m)
++    except Exception as e:
++        print("FAIL", m, "->", type(e).__name__, str(e)[:200])
++EOF
+diff --git a/tools/easymocap/2_patch_chumpy.py b/tools/easymocap/2_patch_chumpy.py
+new file mode 100755
+index 0000000..444946f
+--- /dev/null
++++ b/tools/easymocap/2_patch_chumpy.py
+@@ -0,0 +1,19 @@
++"""Patch the chumpy copy installed in .venv-easymocap for Python 3.12 + NumPy 2 (chumpy 0.70 is unmaintained).
++- inspect.getargspec was removed in Python 3.11 -> getfullargspec
++- `from numpy import bool, int, float, complex, object, unicode, str, nan, inf` -> builtins + numpy nan/inf
++"""
++import pathlib, re, sys, sysconfig
++
++root = pathlib.Path(sysconfig.get_paths()["purelib"]) / "chumpy"
++changed = []
++for f in root.glob("*.py"):
++    s = f.read_text()
++    t = s.replace("inspect.getargspec(", "inspect.getfullargspec(")
++    t = re.sub(r"^from numpy import bool, int, float, complex, object, unicode, (?:str, )?nan, inf$",
++               "from numpy import nan, inf", t, flags=re.M)
++    if t != s:
++        f.write_text(t)
++        changed.append(f.name)
++print("patched:", changed or "nothing (already patched)")
++import chumpy  # noqa: E402
++print("chumpy ok", chumpy.__file__)
+diff --git a/tools/easymocap/3_download_weights.sh b/tools/easymocap/3_download_weights.sh
+new file mode 100755
+index 0000000..7b7406d
+--- /dev/null
++++ b/tools/easymocap/3_download_weights.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++# Public detector weights for EasyMocap's yolo-hrnet keypoints (no account needed).
++set -e
++D=~/multiview4D/third_party/EasyMocap/data/models
++mkdir -p "$D"
++cd "$D"
++if [ ! -s yolov4.weights ]; then
++  echo "== yolov4.weights (AlexeyAB/darknet release, ~245 MB)"
++  curl -L --retry 5 --retry-delay 5 -sS -o yolov4.weights.part \
++    https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v3_optimal/yolov4.weights
++  mv yolov4.weights.part yolov4.weights
++fi
++if [ ! -s pose_hrnet_w48_384x288.pth ]; then
++  echo "== pose_hrnet_w48_384x288.pth (HRNet authors' Google Drive, id from EasyMocap's myhrnet.py)"
++  /home/youss/.local/bin/uvx gdown 11ezQ6a_MxIRtj26WqhH3V3-xPI3XqYAw -O pose_hrnet_w48_384x288.pth
++fi
++ls -la "$D"
++sha256sum yolov4.weights pose_hrnet_w48_384x288.pth
+diff --git a/tools/easymocap/4_export_capture.py b/tools/easymocap/4_export_capture.py
+new file mode 100755
+index 0000000..905db5f
+--- /dev/null
++++ b/tools/easymocap/4_export_capture.py
+@@ -0,0 +1,32 @@
++"""Export a MultiView4D capture to EasyMocap's dataset layout (run with the main .venv, from the repo root):
++
++  <out>/images/<cam>/000000.jpg ...   synced frames (the same ones the pipeline used: frames_ud if it exists)
++  <out>/intri.yml, <out>/extri.yml    cameras, via the repo's own mv4d.calib.export.write_easymocap
++
++Usage: python easymocap_export.py captures/<seq> <out_dir>
++"""
++import sys
++from pathlib import Path
++
++import cv2
++
++sys.path.insert(0, ".")
++from mv4d.io import Capture  # noqa: E402
++from mv4d.calib.export import write_easymocap  # noqa: E402
++
++cap, out = Capture(sys.argv[1]), Path(sys.argv[2])
++cams = cap.cameras()
++names = cap.camera_names()
++assert [c.name for c in cams] == names, ([c.name for c in cams], names)
++n = cap.num_frames()
++for cam in names:
++    d = out / "images" / cam
++    d.mkdir(parents=True, exist_ok=True)
++    for i in range(n):
++        dst = d / f"{i:06d}.jpg"
++        if not dst.exists():
++            img = cv2.imread(str(cap.frame_path(cam, i)))
++            cv2.imwrite(str(dst), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
++write_easymocap(cams, out)
++print(f"{len(names)} cameras x {n} frames -> {out}  ({cap.frames_dir.name}, {cap.cameras_path.name})")
++print("image size", cv2.imread(str(out / "images" / names[0] / "000000.jpg")).shape)
+diff --git a/tools/easymocap/5_keypoints.sh b/tools/easymocap/5_keypoints.sh
+new file mode 100644
+index 0000000..8183b34
+--- /dev/null
++++ b/tools/easymocap/5_keypoints.sh
+@@ -0,0 +1,6 @@
++#!/usr/bin/env bash
++# 2D keypoints (YOLOv4 + HRNet-w48, body25) for every camera image.
++set -e
++cd ~/multiview4D/third_party/EasyMocap
++../../.venv-easymocap/bin/python -W ignore apps/preprocess/extract_keypoints.py \
++    ~/multiview4D/captures/Date01_Sub01_backpack_back/easymocap --mode yolo-hrnet
+diff --git a/tools/easymocap/6_fit_smplx.sh b/tools/easymocap/6_fit_smplx.sh
+new file mode 100755
+index 0000000..0220fe5
+--- /dev/null
++++ b/tools/easymocap/6_fit_smplx.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# EasyMocap multi-view, one person, SMPL-X fit from body25 keypoints (YOLO + HRNet).
++set -e
++D=~/multiview4D/captures/Date01_Sub01_backpack_back/easymocap
++cd ~/multiview4D/third_party/EasyMocap
++time ../../.venv-easymocap/bin/python -W ignore apps/demo/mv1p.py "$D" --out "$D/output" --annot annots \
++    --sub cam_00 cam_01 cam_02 cam_03 --body body25 --model smplx --gender neutral --undis \
++    2>&1 | tr '\r' '\n' | grep -v '^\s*$' | tail -25
++ls "$D/output"
++ls "$D/output/smpl" | wc -l
++cat "$D/output/smpl/000000.json" | head -c 1500
+diff --git a/tools/easymocap/7_person_template.py b/tools/easymocap/7_person_template.py
+new file mode 100755
+index 0000000..51f0f31
+--- /dev/null
++++ b/tools/easymocap/7_person_template.py
+@@ -0,0 +1,46 @@
++"""Person -> SMPL-X template (EasyMocap fit): rebuild template + tracks2d for object 1 only.
++Run from the repo root with .venv. The backpack's template and tracks are kept.
++"""
++import json, shutil, sys
++from pathlib import Path
++import numpy as np, torch
++
++sys.path.insert(0, ".")
++from mv4d.io import Capture
++from mv4d import pipeline as P
++from mv4d.template.base import Template
++from mv4d.template.smplx_person import SMPLXMotion
++
++cap = Capture("captures/Date01_Sub01_backpack_back")
++root = Path(cap.root)
++
++# 1. keep the first run's person template (Hunyuan) for comparison
++old = cap.template_dir / "obj_01"
++bak = cap.template_dir / "obj_01_ai_run1"
++if old.exists() and not bak.exists():
++    shutil.copytree(old, bak)
++    print("kept", bak)
++
++# 2. objects.json: person = SMPL-X template from EasyMocap, SMPL-X motion
++d = json.loads(cap.objects_path.read_text())
++for o in d["objects"]:
++    if o["id"] == 1:
++        o.update(template="person", motion="smplx",
++                 easymocap=str((root / "easymocap" / "output" / "smpl").resolve()))
++cap.objects_path.write_text(json.dumps(d, indent=2))
++print("objects.json:", [(o["id"], o["template"], o.get("motion")) for o in d["objects"]])
++
++# 3. template for the person only
++print("template:", P.stage_template(cap, only=[1]))
++
++# 4. the motion must reproduce the template exactly at its start
++tpl = Template.load(cap, 1)
++m = SMPLXMotion(tpl, device="cuda")
++with torch.no_grad():
++    v = m.verts(m.init_params()).cpu().numpy()
++print(f"init == template: max diff {1000 * np.abs(v - tpl.verts).max():.3f} mm, "
++      f"{len(tpl.verts)} vertices, {len(tpl.faces)} faces")
++
++# 5. 2D point tracks for the person (vertex ids of the new mesh)
++r = P.stage_tracks2d(cap, only=[1])
++print("tracks2d:", {k: (v if not isinstance(v, dict) else {kk: vv for kk, vv in v.items() if np.ndim(vv) == 0}) for k, v in r.items()})
+diff --git a/tools/easymocap/8_track_to_eval.sh b/tools/easymocap/8_track_to_eval.sh
+new file mode 100755
+index 0000000..9c41496
+--- /dev/null
++++ b/tools/easymocap/8_track_to_eval.sh
+@@ -0,0 +1,34 @@
++#!/usr/bin/env bash
++# Run 5: person (bare SMPL-X) tracked WITHOUT the depth-points term (pts=0); backpack with default weights.
++# Then appearance, export, eval via run_behave (fresh process, track marked done).
++set -e
++cd ~/multiview4D
++CAP=captures/Date01_Sub01_backpack_back
++for s in track appearance export eval; do
++  [ -d "$CAP/$s" ] && mv "$CAP/$s" "$CAP/${s}_stopped_$(date +%H%M%S)" || true
++done
++echo "== run 5 (person bare SMPL-X, pts=0 for the person) starts $(date) ==" >> "$CAP/run_log.txt"
++PYTHONUNBUFFERED=1 .venv/bin/python -W ignore - <<'EOF'
++import json, sys
++sys.path.insert(0, ".")
++from mv4d.io import Capture
++from mv4d import pipeline as P
++from mv4d.track.energy import Weights
++cap = Capture("captures/Date01_Sub01_backpack_back")
++print("===== track =====", flush=True)
++r1 = P.stage_track(cap, only=[1], weights=Weights(pts=0.0))   # person: no depth-points term
++print(f"object 1: mean IoU {r1[1]['mean_iou']:.3f}, min {r1[1]['min_iou']:.3f}", flush=True)
++r2 = P.stage_track(cap, only=[2])                             # backpack: unchanged
++print(f"object 2: mean IoU {r2[2]['mean_iou']:.3f}, min {r2[2]['min_iou']:.3f}", flush=True)
++p = cap.root / "progress.json" if hasattr(cap, "root") else None
++EOF
++.venv/bin/python - "$CAP/progress.json" <<'EOF'
++import json, sys
++p = sys.argv[1]
++d = json.load(open(p))
++d["done"] = [s for s in d["done"] if s not in ("track", "appearance", "export", "eval")] + ["track"]
++json.dump(d, open(p, "w"), indent=2)
++print("done:", d["done"])
++EOF
++export MV4D_HY3D_PYTHON="$PWD/.venv-hy3d/bin/python"
++PYTHONUNBUFFERED=1 .venv/bin/python tools/run_behave.py --accept-licence
+diff --git a/tools/easymocap/README.md b/tools/easymocap/README.md
+new file mode 100644
+index 0000000..4a224be
+--- /dev/null
++++ b/tools/easymocap/README.md
+@@ -0,0 +1,18 @@
++# Person as SMPL-X with EasyMocap (scripts of the 2026-12-09 run)
++
++Run in order, from WSL. The SMPL-X model files are a manual download (see SMPLX_DOWNLOAD steps:
++register at smpl-x.is.tue.mpg.de, "SMPL-X v1.1 (NPZ+PKL)", unzip to `models/smplx/`; never commit them).
++
++| step | script | what | time |
++|---|---|---|---|
++| 1 | `1_install_env.sh` | `.venv-easymocap` (reuses `.venv`'s torch via a .pth) + EasyMocap from `third_party/EasyMocap` | ~2 min |
++| 2 | `2_patch_chumpy.py` | chumpy for Python 3.12 / NumPy 2 (run with `.venv-easymocap/bin/python`) | s |
++| - | `easymocap_body25_smplx.patch` | `git apply` inside `third_party/EasyMocap`: no hand/face stages without hand/face keypoints | s |
++| 3 | `3_download_weights.sh` | YOLOv4 + HRNet-w48 (public) | ~3 min |
++| 4 | `4_export_capture.py` | frames + intri/extri.yml in EasyMocap's layout (`.venv`) | ~1 min |
++| 5 | `5_keypoints.sh` | 2D keypoints, 604 images | 47 s |
++| 6 | `6_fit_smplx.sh` | multi-view SMPL-X fit, 151 frames | 18 s |
++| 7 | `7_person_template.py` | objects.json person -> template "person", motion "smplx"; template + tracks2d for the person only | ~1 min |
++| 8 | `8_track_to_eval.sh` | track (person without the depth-points term), appearance, export, eval | ~20 min |
++
++The other `.py` files are the checks quoted in EASYMOCAP_NOTES.md.
+diff --git a/tools/easymocap/check_adapter.py b/tools/easymocap/check_adapter.py
+new file mode 100755
+index 0000000..83d4116
+--- /dev/null
++++ b/tools/easymocap/check_adapter.py
+@@ -0,0 +1,31 @@
++"""Does mv4d's SMPLXPersonAdapter read EasyMocap's SMPL-X output the way EasyMocap meant it?
++Run with .venv-easymocap from third_party/EasyMocap. Compares vertices (mm) for a few frames:
++  A  EasyMocap's own body model with the file's params (ground truth of the fit)
++  B  what the adapter does now: smplx(global_orient=Rh, transl=Th, body_pose=poses[:63])
++  C  body_pose=poses[3:66] (skip the 3 zeros EasyMocap stores for the root)
++  D  C + translation correction for EasyMocap's Rh being applied about the origin, not the pelvis
++"""
++import json, sys
++from pathlib import Path
++import numpy as np, torch, smplx
++from easymocap.smplmodel import load_model
++
++out = Path(sys.argv[1])
++models = sys.argv[2]
++em = load_model(gender="neutral", model_type="smplx", model_path="data/smplx")
++sm = smplx.create(models, model_type="smplx", gender="neutral", use_pca=False, num_betas=10)
++T = lambda a: torch.tensor(np.asarray(a, np.float32)).view(1, -1)
++print("poses length:", len(json.loads((out / "000000.json").read_text())[0]["poses"][0]))
++for i in [0, 50, 100, 150]:
++    p = json.loads((out / f"{i:06d}.json").read_text())[0]
++    A = em(return_verts=True, return_tensor=False, **{k: np.asarray(v) for k, v in p.items() if k != "id"})[0]
++    poses = T(p["poses"])
++    with torch.no_grad():
++        B = sm(betas=T(p["shapes"]), global_orient=T(p["Rh"]), transl=T(p["Th"]), body_pose=poses[:, :63]).vertices[0].numpy()
++        C = sm(betas=T(p["shapes"]), global_orient=T(p["Rh"]), transl=T(p["Th"]), body_pose=poses[:, 3:66]).vertices[0].numpy()
++        z = sm(betas=T(p["shapes"]))
++        J0 = z.joints[0, 0].numpy()                                  # pelvis at rest
++        Rm = torch.from_numpy(np.asarray(__import__("cv2").Rodrigues(np.asarray(p["Rh"][0], np.float64))[0], np.float32)).numpy()
++        D = C + (Rm @ J0 - J0)                                       # rotate about origin instead of pelvis
++    e = lambda X: 1000 * np.linalg.norm(X - A, axis=1).mean()
++    print(f"frame {i:3d}: centre {A.mean(0).round(3)}  error vs EasyMocap: B {e(B):7.1f} mm  C {e(C):7.1f} mm  D {e(D):7.1f} mm")
+diff --git a/tools/easymocap/check_annots.py b/tools/easymocap/check_annots.py
+new file mode 100755
+index 0000000..bc801ea
+--- /dev/null
++++ b/tools/easymocap/check_annots.py
+@@ -0,0 +1,18 @@
++"""Per camera: frames with a person, people per frame, mean keypoint confidence."""
++import json, sys
++from pathlib import Path
++import numpy as np
++
++root = Path(sys.argv[1]) / "annots"
++for cam in sorted(root.iterdir()):
++    files = sorted(cam.glob("*.json"))
++    found, multi, conf = 0, 0, []
++    for f in files:
++        people = json.loads(f.read_text()).get("annots", [])
++        if people:
++            found += 1
++            multi += len(people) > 1
++            k = np.asarray(people[0]["keypoints"])
++            conf.append(k[:, 2].mean())
++    print(f"{cam.name}: {len(files)} files, person in {found}, >1 person in {multi}, "
++          f"mean confidence {np.mean(conf):.2f}, joints {k.shape[0]}")
+diff --git a/tools/easymocap/check_world.py b/tools/easymocap/check_world.py
+new file mode 100755
+index 0000000..369e132
+--- /dev/null
++++ b/tools/easymocap/check_world.py
+@@ -0,0 +1,25 @@
++"""Is EasyMocap's body in the same world as our measured person hull? (run from repo root, .venv-easymocap)"""
++import json, sys
++from pathlib import Path
++import numpy as np, torch, smplx, cv2
++from scipy.spatial import cKDTree
++
++sys.path.insert(0, ".")
++from mv4d.io import Capture
++from mv4d.template.base import load_rest_hull_mesh
++
++cap = Capture("captures/Date01_Sub01_backpack_back")
++sm = smplx.create("models", model_type="smplx", gender="neutral", use_pca=False, num_betas=10)
++T = lambda a: torch.tensor(np.asarray(a, np.float32)).view(1, -1)
++for i in [0, 50, 100, 150]:
++    p = json.loads(Path(f"{cap.root}/easymocap/output/smpl/{i:06d}.json").read_text())[0]
++    with torch.no_grad():
++        z = sm(betas=T(p["shapes"]))
++        J0 = z.joints[0, 0].numpy()
++        R = cv2.Rodrigues(np.asarray(p["Rh"][0], np.float64))[0].astype(np.float32)
++        v = sm(betas=T(p["shapes"]), global_orient=T(p["Rh"]), transl=T(p["Th"]),
++               body_pose=T(p["poses"])[:, 3:66]).vertices[0].numpy() + (R @ J0 - J0)
++    hv, hf = load_rest_hull_mesh(cap, 1, i)
++    d_body_to_hull = cKDTree(hv).query(v)[0]
++    print(f"frame {i:3d}: body centre {v.mean(0).round(3)}  hull centre {hv.mean(0).round(3)}  "
++          f"body->hull surface median {1000*np.median(d_body_to_hull):.0f} mm, 90% {1000*np.percentile(d_body_to_hull, 90):.0f} mm")
+diff --git a/tools/easymocap/easymocap_body25_smplx.patch b/tools/easymocap/easymocap_body25_smplx.patch
+new file mode 100644
+index 0000000..8f8e1e3
+--- /dev/null
++++ b/tools/easymocap/easymocap_body25_smplx.patch
+@@ -0,0 +1,18 @@
++diff --git a/easymocap/pipeline/basic.py b/easymocap/pipeline/basic.py
++index 96073cb..bd632ce 100644
++--- a/easymocap/pipeline/basic.py
+++++ b/easymocap/pipeline/basic.py
++@@ -31,10 +31,11 @@ def multi_stage_optimize(body_model, params, kp3ds, kp2ds=None, bboxes=None, Pal
++         if False:
++             cfg.ROBUST_3D = True
++             params = optimizePose3D(body_model, params, kp3ds, weight=weight, cfg=cfg)
++-        if cfg.model in ['smplh', 'smplx']:
+++        # hand / face stages only when the keypoints have hands (25+42) / face (+51): not with body25 alone
+++        if cfg.model in ['smplh', 'smplx'] and kp3ds.shape[1] >= 25 + 42:
++             cfg.OPT_HAND = True
++             params = optimizePose3D(body_model, params, kp3ds, weight=weight, cfg=cfg)
++-        if cfg.model == 'smplx':
+++        if cfg.model == 'smplx' and kp3ds.shape[1] >= 25 + 42 + 51:
++             cfg.OPT_EXPR = True
++             params = optimizePose3D(body_model, params, kp3ds, weight=weight, cfg=cfg)
++     if kp2ds is not None:
+diff --git a/tools/easymocap/iou_probe.py b/tools/easymocap/iou_probe.py
+new file mode 100755
+index 0000000..5889d55
+--- /dev/null
++++ b/tools/easymocap/iou_probe.py
+@@ -0,0 +1,45 @@
++"""Mask IoU of EasyMocap's per-frame SMPL-X body, with and without the clothing offsets, scored like the
++tracker (scale 0.5, pixels of other objects ignored). No tracking: EasyMocap's poses as they are.
++Run from the repo root with .venv."""
++import json, sys
++from pathlib import Path
++import numpy as np, torch, smplx, cv2
++sys.path.insert(0, ".")
++from mv4d.io import Capture
++from mv4d.render_cpu import rasterize
++from mv4d.template.base import Template
++from mv4d.template.smplx_person import easymocap_to_smplx
++
++cap = Capture("captures/Date01_Sub01_backpack_back")
++cams = cap.cameras()
++names = cap.camera_names()
++tpl = Template.load(cap, 1)
++off = tpl.data["offsets"]
++sm = smplx.create("models", model_type="smplx", gender="neutral", use_pca=False, num_betas=10)
++faces = sm.faces.astype(np.int64)
++src = Path(json.loads(cap.objects_path.read_text())["objects"][0]["easymocap"])
++
++def iou(verts, t, s=0.5):
++    out = []
++    for c, n in zip(cams, names):
++        cs = c.scaled(s)
++        r = rasterize(cs, verts, faces).mask
++        lab = cv2.resize(cap.read_labels(n, t), (cs.width, cs.height), interpolation=cv2.INTER_NEAREST)
++        mm = lab == 1
++        other = (lab > 0) & ~mm
++        u = ((r | mm) & ~other).sum()
++        out.append(float((r & mm).sum() / u) if u else 1.0)
++    return out
++
++rows = []
++for t in range(0, cap.num_frames(), 5):
++    p = json.loads((src / f"{t:06d}.json").read_text())[0]
++    with torch.no_grad():
++        v = sm(**easymocap_to_smplx({k: np.asarray(x) for k, x in p.items() if k != "id"}, sm)).vertices[0].numpy()
++    bare = iou(v, t)
++    rows.append((t, np.mean(bare), min(bare), np.mean(iou(v + off, t)) if t == 0 else np.nan))
++    print(f"frame {t:3d}: bare body IoU mean {np.mean(bare):.3f}  min cam {min(bare):.3f}"
++          + (f"   (with offsets {rows[-1][3]:.3f})" if t == 0 else ""), flush=True)
++a = np.array(rows)
++print(f"\nALL {len(a)} frames, bare EasyMocap body, no tracking: mean IoU {a[:,1].mean():.3f}, "
++      f"worst frame {a[:,1].min():.3f}, worst camera {a[:,2].min():.3f}")
+diff --git a/tools/easymocap/reg_probe.py b/tools/easymocap/reg_probe.py
+new file mode 100755
+index 0000000..e29f0cf
+--- /dev/null
++++ b/tools/easymocap/reg_probe.py
+@@ -0,0 +1,29 @@
++"""Frame 0: optimise the person like the tracker does, with and without the SMPL-X pose regulariser,
++starting from EasyMocap's pose. Which term drags the IoU down? Run from repo root with .venv (GPU)."""
++import sys
++import numpy as np, torch
++sys.path.insert(0, ".")
++from mv4d.io import Capture
++from mv4d.template.base import Template
++from mv4d.track.tracker import Tracker, TrackConfig
++
++cap = Capture("captures/Date01_Sub01_backpack_back")
++tpl = Template.load(cap, 1)
++
++def run(label, **w):
++    cfg = TrackConfig()
++    for k, v in w.items():
++        setattr(cfg.weights, k, v)
++    tr = Tracker(cap, tpl, cfg, motion="smplx")
++    p0 = tr.motion.init_params()
++    print(f"{label:28s} start IoU {np.mean(tr.iou(tr.verts_np(p0), 0)):.3f}", end="  ", flush=True)
++    p = tr.fit(p0, 0, None, None, deform=True)
++    dp = float((p['body_pose'] - p0['body_pose']).abs().max())
++    print(f"after fit {np.mean(tr.iou(tr.verts_np(p), 0)):.3f}   max joint change {np.degrees(dp):.0f} deg", flush=True)
++
++print("weights:", TrackConfig().weights)
++run("as is")
++run("no pose regulariser", reg=0.0)
++run("no 2D tracks", trk=0.0)
++run("no depth points", pts=0.0)
++run("no photo", photo=0.0)
+diff --git a/tools/easymocap/stretch_probe.py b/tools/easymocap/stretch_probe.py
+new file mode 100755
+index 0000000..98c2b43
+--- /dev/null
++++ b/tools/easymocap/stretch_probe.py
+@@ -0,0 +1,48 @@
++"""What 'stretch' does the tracker's guard measure for EasyMocap's own poses (known-good bodies)?
++Run from the repo root with .venv (GPU not needed)."""
++import json, sys
++from pathlib import Path
++import numpy as np, torch, smplx
++sys.path.insert(0, ".")
++from mv4d.io import Capture
++from mv4d.template.base import Template
++from mv4d.template.smplx_person import SMPLXMotion, easymocap_to_smplx
++
++cap = Capture("captures/Date01_Sub01_backpack_back")
++tpl = Template.load(cap, 1)
++m = SMPLXMotion(tpl)
++f = tpl.faces
++e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
++L0 = np.linalg.norm(tpl.verts[e[:, 0]] - tpl.verts[e[:, 1]], axis=1)
++print(f"edges {len(e)}, rest length: min {1000*L0.min():.3f} mm, median {1000*np.median(L0):.1f} mm, "
++      f"{(L0 < 1e-3).sum()} edges < 1 mm")
++def stretch(v):
++    L = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1)
++    r = np.abs(L / L0 - 1)
++    return r.mean(), np.median(r), np.percentile(r, 99)
++sm = smplx.create("models", model_type="smplx", gender="neutral", use_pca=False, num_betas=10)
++src = Path(json.loads(cap.objects_path.read_text())["objects"][0]["easymocap"])
++for i in [1, 5, 9, 50]:
++    p = json.loads((src / f"{i:06d}.json").read_text())[0]
++    kw = easymocap_to_smplx({k: np.asarray(v) for k, v in p.items() if k != "id"}, sm)
++    with torch.no_grad():
++        q = m.init_params(); q["body_pose"] = kw["body_pose"][0]
++        v = m.verts(q).numpy()
++    mean, med, p99 = stretch(v)
++    print(f"EasyMocap pose of frame {i:3d}: guard 'stretch' mean {mean:.3f}  median {med:.3f}  99% {p99:.3f}")
++# offsets alone: how big, and do they collapse tiny edges?
++off = tpl.data["offsets"]
++print(f"offsets: median {1000*np.median(np.linalg.norm(off,axis=1)):.1f} mm, max {1000*np.linalg.norm(off,axis=1).max():.1f} mm")
++# same poses WITHOUT the clothing offsets (bare SMPL-X body vs bare rest body)
++m.offsets = torch.zeros_like(m.offsets)
++with torch.no_grad():
++    rest_bare = m.verts(m.init_params()).numpy()
++L0 = np.linalg.norm(rest_bare[e[:, 0]] - rest_bare[e[:, 1]], axis=1)
++for i in [1, 5, 9, 50]:
++    p = json.loads((src / f"{i:06d}.json").read_text())[0]
++    kw = easymocap_to_smplx({k: np.asarray(v) for k, v in p.items() if k != "id"}, sm)
++    with torch.no_grad():
++        q = m.init_params(); q["body_pose"] = kw["body_pose"][0]
++        v = m.verts(q).numpy()
++    mean, med, p99 = stretch(v)
++    print(f"bare body, frame {i:3d}: stretch mean {mean:.3f}  median {med:.3f}  99% {p99:.3f}")
+diff --git a/tools/run_behave.py b/tools/run_behave.py
+index ec97edc..0093f4f 100644
+--- a/tools/run_behave.py
++++ b/tools/run_behave.py
+@@ -41,6 +41,7 @@ PROMPTS = {"backpack": "backpack", "basketball": "basketball", "boxlarge": "box"
+            "stool": "stool", "suitcase": "suitcase", "tablesmall": "table", "tablesquare": "table",
+            "toolbox": "toolbox", "trashbin": "trash bin", "yogaball": "yoga ball", "yogamat": "yoga mat"}
+ BENDS = {"person", "backpack", "yoga mat"}                  # these get the "ai" template, the rest "rigid"
++DEFORMS = {"person", "yoga mat"}                            # tracked with deformation; the rest move rigidly
+ 
+ 
+ class Tee:
+@@ -163,6 +164,11 @@ def run(cap_root: Path, seq: str | None, prompts: list[str], hooks: dict | None
+                     else:
+                         P.stage_tracks2d(cap)
+                 elif step == "track":
++                    objs = cap.objects()
++                    for o in objs:
++                        o.setdefault("motion", "graph" if o.get("prompt") in DEFORMS else "rigid")
++                    extra = {k: v for k, v in json.loads(cap.objects_path.read_text()).items() if k != "objects"}
++                    cap.save_objects(objs, **extra)
+                     for k, r in P.stage_track(cap, **hooks.get("track_cfg", {})).items():
+                         print(f"object {k}: mean IoU {r['mean_iou']:.3f}, min {r['min_iou']:.3f}")
+                 elif step == "appearance":

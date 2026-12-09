@@ -1,0 +1,7 @@
+{
+  "adapter": "smplx_person",
+  "motion": "smplx",
+  "rest_frame": 0,
+  "vertices": 10475,
+  "faces": 20908
+}

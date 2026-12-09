@@ -1,0 +1,18 @@
+{
+  "objects": [
+    {
+      "id": 1,
+      "prompt": "person",
+      "template": "person",
+      "motion": "smplx",
+      "easymocap": "/home/youss/multiview4D/captures/Date01_Sub01_backpack_back/easymocap/output/smpl"
+    },
+    {
+      "id": 2,
+      "prompt": "backpack",
+      "template": "ai",
+      "motion": "rigid"
+    }
+  ],
+  "rest_frame": 0
+}
