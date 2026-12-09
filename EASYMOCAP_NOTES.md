@@ -69,5 +69,5 @@ with the default weights (`tools/easymocap/8_track_to_eval.sh`).
 
 Person: 0 frames rejected by the guard, mean stretch 0.086. Tracking took 40 min (2386 s) for the
 person (first fit + full SMPL-X forward each iteration), 12 min for the backpack.
-Previous runs' outputs are kept as , , , ;
-the Hunyuan person template as .
+Previous runs' outputs are kept as `track_run1/`, `appearance_run1/`, `export_run1/`, `eval_run1/`;
+the Hunyuan person template as `template_run1_obj_01_ai/`.
