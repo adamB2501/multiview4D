@@ -1348,3 +1348,136 @@ Downloading: "https://download.pytorch.org/models/alexnet-owt-7be5be79.pth" to /
 [done] eval in 600 s
 
 results to send back: /home/youss/multiview4D/captures/Date01_Sub01_backpack_back_results.zip
+== run 2 starts Wed Dec  9 00:54:45 CET 2026 ==
+[skip] import (already done)
+[skip] masks (already done)
+[skip] choose_templates (already done)
+[skip] measure (already done)
+[skip] static (already done)
+[skip] template (already done)
+[skip] tracks2d (already done)
+
+===== track =====
+frame    0  IoU per camera [0.578 0.793 0.575 0.751]
+frame    1  IoU per camera [0.773 0.659 0.781 0.544]  rejected (stretch 0.24): rigid refit
+frame    2  IoU per camera [0.736 0.619 0.784 0.529]  rejected (stretch 0.24): rigid refit from hull
+frame    3  IoU per camera [0.742 0.669 0.744 0.592]  rejected (stretch 0.23): rigid refit
+frame    4  IoU per camera [0.731 0.706 0.739 0.651]  rejected (stretch 0.23): rigid refit from hull
+frame    5  IoU per camera [0.748 0.668 0.736 0.591]  rejected (stretch 0.21): rigid refit from hull
+frame    6  IoU per camera [0.742 0.685 0.713 0.682]  rejected (stretch 0.23): rigid refit from hull
+frame    7  IoU per camera [0.773 0.669 0.729 0.701]  rejected (stretch 0.23): rigid refit from hull
+frame    8  IoU per camera [0.712 0.621 0.709 0.675]  rejected (stretch 0.24): rigid refit from hull
+frame    9  IoU per camera [0.671 0.646 0.695 0.687]  rejected (stretch 0.23): rigid refit from hull
+frame   10  IoU per camera [0.667 0.656 0.628 0.692]  rejected (stretch 0.25): rigid refit
+frame   11  IoU per camera [0.651 0.689 0.637 0.706]  rejected (stretch 0.23): rigid refit
+frame   12  IoU per camera [0.59  0.692 0.611 0.675]  rejected (stretch 0.22): rigid refit from hull
+frame   13  IoU per camera [0.569 0.699 0.586 0.659]  rejected (stretch 0.24): rigid refit
+frame   14  IoU per camera [0.537 0.68  0.54  0.642]  rejected (stretch 0.24): rigid refit from hull
+frame   15  IoU per camera [0.517 0.742 0.497 0.689]  rejected (stretch 0.23): rigid refit
+frame   16  IoU per camera [0.516 0.682 0.496 0.673]  rejected (stretch 0.22): rigid refit
+frame   17  IoU per camera [0.457 0.696 0.476 0.665]  rejected (stretch 0.24): rigid refit
+frame   18  IoU per camera [0.452 0.646 0.445 0.603]  rejected (stretch 0.25): rigid refit from hull
+frame   19  IoU per camera [0.468 0.497 0.421 0.486]  rejected (stretch 0.25): rigid refit from hull
+frame   20  IoU per camera [0.451 0.461 0.398 0.465]  rejected (stretch 0.27): rigid refit from hull
+frame   21  IoU per camera [0.454 0.435 0.433 0.418]  rejected (stretch 0.31): rigid refit from hull
+frame   22  IoU per camera [0.459 0.443 0.388 0.418]  rejected (stretch 0.29): rigid refit from hull
+frame   23  IoU per camera [0.437 0.416 0.444 0.391]  rejected (stretch 0.34): rigid refit
+frame   24  IoU per camera [0.467 0.431 0.418 0.428]  rejected (stretch 0.33): rigid refit from hull
+frame   25  IoU per camera [0.441 0.412 0.444 0.417]  rejected (stretch 0.37): rigid refit
+frame   26  IoU per camera [0.447 0.427 0.469 0.448]  rejected (stretch 0.38): rigid refit from hull
+frame   27  IoU per camera [0.48  0.42  0.47  0.454]  rejected (stretch 0.39): rigid refit
+frame   28  IoU per camera [0.458 0.519 0.468 0.508]  rejected (stretch 0.30): rigid refit
+frame   29  IoU per camera [0.388 0.471 0.348 0.512]  rejected (stretch 0.38): rigid refit
+frame   30  IoU per camera [0.355 0.414 0.205 0.411]  rejected (stretch 0.38): rigid refit from hull
+frame   31  IoU per camera [0.394 0.421 0.233 0.424]  rejected (stretch 0.34): rigid refit
+frame   32  IoU per camera [0.395 0.476 0.238 0.433]  rejected (stretch 0.31): rigid refit from hull
+frame   33  IoU per camera [0.398 0.501 0.237 0.48 ]  rejected (stretch 0.36): rigid refit
+frame   34  IoU per camera [0.473 0.503 0.273 0.498]  rejected (stretch 0.30): rigid refit from hull
+frame   35  IoU per camera [0.409 0.554 0.223 0.507]  rejected (stretch 0.29): rigid refit from hull
+frame   36  IoU per camera [0.354 0.598 0.292 0.618]  rejected (stretch 0.25): rigid refit
+frame   37  IoU per camera [0.401 0.64  0.339 0.637]  rejected (stretch 0.24): rigid refit
+frame   38  IoU per camera [0.383 0.63  0.345 0.603]  rejected (stretch 0.23): rigid refit
+frame   39  IoU per camera [0.394 0.622 0.368 0.57 ]  rejected (stretch 0.26): rigid refit from hull
+frame   40  IoU per camera [0.382 0.617 0.364 0.553]  rejected (stretch 0.25): rigid refit from hull
+frame   41  IoU per camera [0.383 0.621 0.383 0.551]  rejected (stretch 0.24): rigid refit from hull
+frame   42  IoU per camera [0.382 0.61  0.4   0.546]  rejected (stretch 0.25): rigid refit
+frame   43  IoU per camera [0.45  0.424 0.422 0.414]  rejected (stretch 0.25): rigid refit from hull
+frame   44  IoU per camera [0.466 0.513 0.412 0.485]  rejected (stretch 0.29): rigid refit
+frame   45  IoU per camera [0.499 0.607 0.439 0.572]  rejected (stretch 0.26): rigid refit
+frame   46  IoU per camera [0.52  0.662 0.472 0.598]  rejected (stretch 0.25): rigid refit from hull
+frame   47  IoU per camera [0.525 0.675 0.482 0.612]  rejected (stretch 0.25): rigid refit
+frame   48  IoU per camera [0.516 0.661 0.464 0.557]  rejected (stretch 0.26): rigid refit from hull
+frame   49  IoU per camera [0.511 0.66  0.475 0.547]  rejected (stretch 0.26): rigid refit from hull
+frame   50  IoU per camera [0.496 0.667 0.439 0.488]  rejected (stretch 0.27): rigid refit from hull
+== run 3 (person on SMPL-X) starts Wed Dec  9 02:00:23 CET 2026 ==
+[skip] import (already done)
+[skip] masks (already done)
+[skip] choose_templates (already done)
+[skip] measure (already done)
+[skip] static (already done)
+[skip] template (already done)
+[skip] tracks2d (already done)
+
+===== track =====
+frame    0  IoU per camera [0.765 0.818 0.741 0.724]
+frame    1  IoU per camera [0.741 0.63  0.711 0.561]  rejected (stretch 0.81): rigid refit
+frame    2  IoU per camera [0.725 0.581 0.717 0.539]  rejected (stretch 0.69): rigid refit
+frame    3  IoU per camera [0.754 0.691 0.73  0.67 ]  rejected (stretch 0.37): rigid refit from hull
+frame    4  IoU per camera [0.771 0.7   0.737 0.685]  rejected (stretch 0.25): rigid refit from hull
+frame    5  IoU per camera [0.794 0.609 0.723 0.558]  rejected (stretch 0.73): rigid refit
+frame    6  IoU per camera [0.789 0.66  0.745 0.65 ]  rejected (stretch 0.59): rigid refit from hull
+frame    7  IoU per camera [0.813 0.683 0.754 0.721]  rejected (stretch 0.86): rigid refit
+frame    8  IoU per camera [0.65  0.716 0.669 0.677]  rejected (stretch 0.49): rigid refit from hull
+frame    9  IoU per camera [0.754 0.667 0.695 0.642]  rejected (stretch 0.97): rigid refit
+frame   10  IoU per camera [0.619 0.702 0.605 0.724]  rejected (stretch 0.53): rigid refit
+frame   11  IoU per camera [0.617 0.732 0.634 0.716]  rejected (stretch 0.53): rigid refit
+== run 4 (person: bare SMPL-X) starts Wed Dec  9 02:14:46 CET 2026 ==
+[skip] import (already done)
+[skip] masks (already done)
+[skip] choose_templates (already done)
+[skip] measure (already done)
+[skip] static (already done)
+[skip] template (already done)
+[skip] tracks2d (already done)
+
+===== track =====
+frame    0  IoU per camera [0.722 0.68  0.692 0.667]
+frame    1  IoU per camera [0.672 0.693 0.68  0.71 ]
+frame    2  IoU per camera [0.602 0.69  0.595 0.719]
+frame    3  IoU per camera [0.64  0.675 0.587 0.687]
+frame    4  IoU per camera [0.669 0.643 0.62  0.689]
+frame    5  IoU per camera [0.645 0.635 0.611 0.678]
+frame    6  IoU per camera [0.639 0.616 0.617 0.674]
+frame    7  IoU per camera [0.601 0.611 0.547 0.683]
+frame    8  IoU per camera [0.601 0.585 0.457 0.561]
+frame    9  IoU per camera [0.584 0.628 0.455 0.588]
+frame   10  IoU per camera [0.601 0.618 0.512 0.551]
+frame   11  IoU per camera [0.629 0.661 0.52  0.576]
+== run 5 (person bare SMPL-X, pts=0 for the person) starts Wed Dec  9 14:16:01 CET 2026 ==
+[skip] import (already done)
+[skip] masks (already done)
+[skip] choose_templates (already done)
+[skip] measure (already done)
+[skip] static (already done)
+[skip] template (already done)
+[skip] tracks2d (already done)
+[skip] track (already done)
+
+===== appearance =====
+[done] appearance in 40 s
+
+===== export =====
+[done] export in 2 s
+
+===== eval =====
+| method | jitter_mm | lpips | mean_iou | min_iou | psnr | ssim | track_seconds |
+|---|---|---|---|---|---|---|---|
+| scene (all objects) |  | 0.217 |  |  | 22.466 | 0.785 |  |
+| obj 1 route_c | 18.586 |  | 0.800 | 0.502 |  |  | 2385.561 |
+| obj 1 route_a |  |  | 0.897 | 0.702 |  |  |  |
+| obj 2 route_c | 274.986 |  | 0.536 | 0.000 |  |  | 734.813 |
+| obj 2 route_a |  |  | 0.809 | 0.000 |  |  |  |
+
+[done] eval in 504 s
+
+results to send back: /home/youss/multiview4D/captures/Date01_Sub01_backpack_back_results.zip

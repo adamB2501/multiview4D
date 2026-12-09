@@ -57,3 +57,17 @@ from EasyMocap's pose (IoU 0.788), switching off one term at a time:
 The depth points are measured on the clothed surface; the bare body is 2-3 cm inside it, and the
 tracker twists the limbs to reach them. Run 5: person tracked with `Weights(pts=0.0)`, backpack
 with the default weights (`tools/easymocap/8_track_to_eval.sh`).
+
+## Run 5 results (eval/metrics.md)
+| | run 1 (Hunyuan mesh, old tracker) | run 5 (bare SMPL-X, person pts=0) |
+|---|---|---|
+| person mean IoU (route C) | 0.584 | **0.800** |
+| person min IoU | 0.000 (lost after ~131) | **0.502** |
+| person jitter | 22,996 mm (lost frames) | **18.6 mm** |
+| backpack mean IoU | 0.299 | **0.536** (min 0, hidden behind the person) |
+| scene LPIPS / SSIM / PSNR | 0.310 / 0.720 / 24.8 | **0.217 / 0.785** / 22.5 |
+
+Person: 0 frames rejected by the guard, mean stretch 0.086. Tracking took 40 min (2386 s) for the
+person (first fit + full SMPL-X forward each iteration), 12 min for the backpack.
+Previous runs' outputs are kept as , , , ;
+the Hunyuan person template as .

@@ -1,0 +1,27 @@
+{
+  "fps": 15,
+  "smoothing_window": 5,
+  "objects": {
+    "1": {
+      "jitter_before_mm": 22995.55778503418,
+      "jitter_after_mm": 10489.38274383545,
+      "mean_shift_mm": 7715.9462890625
+    },
+    "2": {
+      "jitter_before_mm": 250132.23266601562,
+      "jitter_after_mm": 139399.0478515625,
+      "mean_shift_mm": 82179.3828125
+    }
+  },
+  "still": [
+    "floor",
+    "still_01",
+    "still_02",
+    "still_03"
+  ],
+  "files": [
+    "animation.glb",
+    "viewer.html",
+    "obj_kk/frames/"
+  ]
+}

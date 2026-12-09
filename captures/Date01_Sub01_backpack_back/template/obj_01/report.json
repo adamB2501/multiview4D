@@ -1,9 +1,7 @@
 {
-  "adapter": "ai_template",
-  "motion": "graph",
+  "adapter": "smplx_person",
+  "motion": "smplx",
   "rest_frame": 0,
-  "vertices": 5005,
-  "faces": 10000,
-  "alignment_iou": 0.8325255717341288,
-  "source": "/home/youss/multiview4D/captures/Date01_Sub01_backpack_back/template/obj_01/generated.glb"
+  "vertices": 10475,
+  "faces": 20908
 }
