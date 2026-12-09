@@ -1,0 +1,8 @@
+{
+  "adapter": "rigid_fusion",
+  "motion": "rigid",
+  "rest_frame": 0,
+  "vertices": 3193,
+  "faces": 6406,
+  "round": 2
+}

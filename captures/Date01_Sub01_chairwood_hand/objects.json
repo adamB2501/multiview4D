@@ -1,0 +1,18 @@
+{
+  "objects": [
+    {
+      "id": 1,
+      "prompt": "person",
+      "template": "person",
+      "motion": "smplx",
+      "easymocap": "/home/youss/multiview4D/captures/Date01_Sub01_chairwood_hand/easymocap/output/smpl"
+    },
+    {
+      "id": 2,
+      "prompt": "chair",
+      "template": "rigid",
+      "motion": "rigid"
+    }
+  ],
+  "rest_frame": 0
+}

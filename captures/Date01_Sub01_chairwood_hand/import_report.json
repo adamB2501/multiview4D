@@ -1,0 +1,26 @@
+{
+  "source": "BEHAVE",
+  "sequence": "Date01_Sub01_chairwood_hand",
+  "fps": 15,
+  "frames": 151,
+  "start_s": 1.0,
+  "duration_s": 10.066666666666666,
+  "width": 960,
+  "height": 720,
+  "floor": {
+    "inlier_fraction": 0.029,
+    "inlier_rms_mm": 11.4
+  },
+  "camera_heights_m": [
+    1.317,
+    1.277,
+    0.998,
+    1.004
+  ],
+  "camera_tilt_down_deg": [
+    6.5,
+    4.4,
+    -4.7,
+    -3.2
+  ]
+}
